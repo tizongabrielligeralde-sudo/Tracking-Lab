@@ -40,7 +40,6 @@ class PhysicsBody(
     val pos: FloatArray,
     val vel: FloatArray = floatArrayOf(0f, 0f, 0f),
     var isHeld: Boolean = false,
-    var foreverGrip: Boolean = false,
     val isTarget: Boolean = false,
     var knockedDown: Boolean = false,
     val isDummy: Boolean = false,
@@ -63,9 +62,7 @@ class PhysicsWorld {
     val playerRadius: Float = 0.32f
     val maxBodySpeed: Float = 18f
     val dummyRespawnDelay: Float = 10.0f
-
-    var isSwordForeverGripped: Boolean = false
-        private set
+    val autoGrabRadius: Float = 0.28f
 
     var knockdownCount: Int = 0
         private set
@@ -74,34 +71,30 @@ class PhysicsWorld {
         private set
 
     val heldItemLabel: String
-        get() = grabbedBody?.category?.label ?: if (isSwordForeverGripped) "Sword (Locked)" else "None"
+        get() = grabbedBody?.category?.label ?: "None"
 
-    private var controllerGrabActive: Boolean = false
     private var summonToggleIndex: Int = 0
     private var prevHandWorldPos = floatArrayOf(0f, 0f, 0f)
     private var hasPrevHandPos: Boolean = false
     private var handVelocity = floatArrayOf(0f, 0f, 0f)
     private var grabbedBody: PhysicsBody? = null
+    private var disarmCooldown: Float = 0f
 
     init {
         spawnInitialRoom()
     }
 
-    fun setControllerGrab(active: Boolean) {
-        controllerGrabActive = active
-    }
-
-    fun releaseHeldItem() {
-        grabbedBody?.let { held ->
-            if (!held.foreverGrip) {
-                held.isHeld = false
-                held.vel[0] = handVelocity[0] * 1.2f
-                held.vel[1] = handVelocity[1] * 1.2f
-                held.vel[2] = handVelocity[2] * 1.2f
-                grabbedBody = null
-            }
-        }
-        controllerGrabActive = false
+    fun disarmHeldItem(): String? {
+        val held = grabbedBody ?: return null
+        val releasedName = held.category.label
+        held.isHeld = false
+        val weaponBoost = if (held.category == ObjectCategory.HAMMER || held.category == ObjectCategory.SWORD) 1.75f else 1.45f
+        held.vel[0] = (handVelocity[0] * weaponBoost).coerceIn(-maxBodySpeed, maxBodySpeed)
+        held.vel[1] = (handVelocity[1] * weaponBoost + 0.8f).coerceIn(-maxBodySpeed, maxBodySpeed)
+        held.vel[2] = (handVelocity[2] * weaponBoost).coerceIn(-maxBodySpeed, maxBodySpeed)
+        grabbedBody = null
+        disarmCooldown = 0.35f
+        return releasedName
     }
 
     fun cycleWalkSpeed(): Float {
@@ -117,7 +110,7 @@ class PhysicsWorld {
         val category = if (summonToggleIndex % 2 == 0) ObjectCategory.SWORD else ObjectCategory.HAMMER
         summonToggleIndex++
 
-        val existing = bodies.firstOrNull { it.category == category && !it.isHeld && !it.foreverGrip }
+        val existing = bodies.firstOrNull { it.category == category && !it.isHeld }
         if (existing != null) {
             existing.pos[0] = spawnPos[0]
             existing.pos[1] = spawnPos[1].coerceAtLeast(floorY + existing.halfExtents[1] + 0.1f)
@@ -157,11 +150,10 @@ class PhysicsWorld {
         bodies.clear()
         walkX = 0f
         walkZ = 0f
-        isSwordForeverGripped = false
-        controllerGrabActive = false
         knockdownCount = 0
         dummiesDefeated = 0
         hasPrevHandPos = false
+        disarmCooldown = 0f
         grabbedBody = null
 
         // Side table on your right with a sword and hammer resting on top
@@ -221,27 +213,6 @@ class PhysicsWorld {
         }
     }
 
-    fun toggleInstantSwordGrip(fallbackGripPos: FloatArray): Boolean {
-        val sword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.isHoldable && !it.isDefeated }
-            ?: PhysicsBody(ObjectCategory.SWORD, fallbackGripPos.copyOf()).also { bodies.add(it) }
-
-        isSwordForeverGripped = !isSwordForeverGripped
-        if (isSwordForeverGripped) {
-            grabbedBody?.isHeld = false
-            grabbedBody = sword
-            sword.isHeld = true
-            sword.foreverGrip = true
-            sword.vel[0] = 0f
-            sword.vel[1] = 0f
-            sword.vel[2] = 0f
-        } else {
-            sword.foreverGrip = false
-            sword.isHeld = false
-            if (grabbedBody == sword) grabbedBody = null
-        }
-        return isSwordForeverGripped
-    }
-
     fun step(
         dt: Float,
         strafeInput: Float,
@@ -250,10 +221,12 @@ class PhysicsWorld {
         handDetected: Boolean,
         handLandmarksWorld: List<FloatArray>,
         palmWorldPos: FloatArray,
-        fallbackGripPos: FloatArray,
-        isGrabbing: Boolean
+        fallbackGripPos: FloatArray
     ) {
         val safeDt = min(dt, 0.05f)
+        if (disarmCooldown > 0f) {
+            disarmCooldown = (disarmCooldown - safeDt).coerceAtLeast(0f)
+        }
 
         // 0. Update 10-second respawn timers for defeated training dummies
         for (b in bodies) {
@@ -297,9 +270,6 @@ class PhysicsWorld {
             palmWorldPos = palmWorldPos
         )
 
-        // Active anchor: real tracked hand when visible, fallback in-front grip anchor when camera misses
-        val activeGripPos = if (handDetected) palmWorldPos else fallbackGripPos
-
         if (handDetected && safeDt > 0.0001f) {
             if (hasPrevHandPos) {
                 val vx = (palmWorldPos[0] - prevHandWorldPos[0]) / safeDt
@@ -318,27 +288,14 @@ class PhysicsWorld {
             handVelocity[2] *= 0.8f
         }
 
-        // 2. Forever-Grip vs Gesture / Controller Grab & Throw (holdable items only)
-        val lockedSword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.foreverGrip && it.isHoldable }
-        if (lockedSword != null) {
-            lockedSword.isHeld = true
-            lockedSword.pos[0] = activeGripPos[0]
-            lockedSword.pos[1] = activeGripPos[1]
-            lockedSword.pos[2] = activeGripPos[2]
-            lockedSword.vel[0] = 0f
-            lockedSword.vel[1] = 0f
-            lockedSword.vel[2] = 0f
-        }
-
-        val wantsGrab = (handDetected && isGrabbing) || controllerGrabActive
-
-        if (wantsGrab) {
+        // 2. Near-hand Auto-Grab (when tracked hand is near a holdable item & cooldown expired)
+        if (handDetected && disarmCooldown <= 0f) {
             if (grabbedBody == null) {
                 var closest: PhysicsBody? = null
-                var minDist = 0.75f
+                var minDist = autoGrabRadius
                 for (b in bodies) {
-                    if (!b.isHoldable || b.isDefeated) continue
-                    val d = distance(activeGripPos, b.pos)
+                    if (!b.isHoldable || b.isDefeated || b.isHeld) continue
+                    val d = distance(palmWorldPos, b.pos)
                     if (d < minDist) {
                         minDist = d
                         closest = b
@@ -349,26 +306,20 @@ class PhysicsWorld {
                     closest.isHeld = true
                 }
             }
-            grabbedBody?.let { held ->
-                if (held.isHoldable && !held.foreverGrip) {
-                    held.pos[0] = activeGripPos[0]
-                    held.pos[1] = activeGripPos[1]
-                    held.pos[2] = activeGripPos[2]
-                    held.vel[0] = 0f
-                    held.vel[1] = 0f
-                    held.vel[2] = 0f
-                }
-            }
-        } else {
-            grabbedBody?.let { released ->
-                if (!released.foreverGrip) {
-                    released.isHeld = false
-                    val weaponBoost = if (released.category == ObjectCategory.HAMMER || released.category == ObjectCategory.SWORD) 1.95f else 1.65f
-                    released.vel[0] = (handVelocity[0] * weaponBoost).coerceIn(-maxBodySpeed, maxBodySpeed)
-                    released.vel[1] = (handVelocity[1] * weaponBoost + 1.2f).coerceIn(-maxBodySpeed, maxBodySpeed)
-                    released.vel[2] = (handVelocity[2] * weaponBoost).coerceIn(-maxBodySpeed, maxBodySpeed)
-                    grabbedBody = null
-                }
+        }
+
+        grabbedBody?.let { held ->
+            if (held.isHoldable && !held.isDefeated) {
+                val anchor = if (handDetected) palmWorldPos else fallbackGripPos
+                held.pos[0] = anchor[0]
+                held.pos[1] = anchor[1]
+                held.pos[2] = anchor[2]
+                held.vel[0] = 0f
+                held.vel[1] = 0f
+                held.vel[2] = 0f
+            } else {
+                held.isHeld = false
+                grabbedBody = null
             }
         }
 
@@ -379,16 +330,15 @@ class PhysicsWorld {
                     handVelocity[1] * handVelocity[1] +
                     handVelocity[2] * handVelocity[2]
             )
-            val activeWeapon = grabbedBody ?: lockedSword
+            val activeWeapon = grabbedBody
             val holdingWeapon = activeWeapon != null &&
                 (activeWeapon.category == ObjectCategory.SWORD || activeWeapon.category == ObjectCategory.HAMMER)
 
-            // Forward reach tip for stabbing when holding a sword/hammer
             val strikeProbe = if (holdingWeapon) {
                 floatArrayOf(
-                    activeGripPos[0] - sin(yawRadians) * 0.35f,
-                    activeGripPos[1],
-                    activeGripPos[2] - cos(yawRadians) * 0.35f
+                    palmWorldPos[0] - sin(yawRadians) * 0.35f,
+                    palmWorldPos[1],
+                    palmWorldPos[2] - cos(yawRadians) * 0.35f
                 )
             } else {
                 palmWorldPos
@@ -419,8 +369,7 @@ class PhysicsWorld {
 
         // 3. Gravity, Dummy Defeat Check, & Floor/Wall Collisions for dynamic bodies
         for (b in bodies) {
-            if (b.isDefeated) continue
-            if (b.isHeld || b.foreverGrip) continue
+            if (b.isDefeated || b.isHeld) continue
 
             if (!b.category.isStaticSolid) {
                 b.vel[0] = b.vel[0].coerceIn(-maxBodySpeed, maxBodySpeed)
@@ -514,7 +463,7 @@ class PhysicsWorld {
 
         for (probe in probes) {
             for (b in bodies) {
-                if (b.isDefeated || b.isHeld || b.foreverGrip) continue
+                if (b.isDefeated || b.isHeld) continue
 
                 val minX = b.pos[0] - b.halfExtents[0]
                 val maxX = b.pos[0] + b.halfExtents[0]
@@ -581,7 +530,7 @@ class PhysicsWorld {
                 walkX += nx * overlap
                 walkZ += nz * overlap
 
-                if (!b.category.isStaticSolid && !b.isHeld && !b.foreverGrip) {
+                if (!b.category.isStaticSolid && !b.isHeld) {
                     b.vel[0] = (b.vel[0] - nx * overlap * 10f).coerceIn(-maxBodySpeed, maxBodySpeed)
                     b.vel[2] = (b.vel[2] - nz * overlap * 10f).coerceIn(-maxBodySpeed, maxBodySpeed)
                 }
@@ -607,12 +556,12 @@ class PhysicsWorld {
             val hammerBoostB = if (b.category == ObjectCategory.HAMMER) 1.65f else 1.0f
 
             val ratioA = when {
-                a.category.isStaticSolid || a.isHeld || a.foreverGrip -> 0f
+                a.category.isStaticSolid || a.isHeld -> 0f
                 b.category.isStaticSolid -> 1f
                 else -> (b.category.mass * hammerBoostB) / (a.category.mass + b.category.mass)
             }
             val ratioB = when {
-                b.category.isStaticSolid || b.isHeld || b.foreverGrip -> 0f
+                b.category.isStaticSolid || b.isHeld -> 0f
                 a.category.isStaticSolid -> 1f
                 else -> (a.category.mass * hammerBoostA) / (a.category.mass + b.category.mass)
             }
@@ -620,29 +569,29 @@ class PhysicsWorld {
             when (minOverlap) {
                 ox -> {
                     val sign = if (dx >= 0) 1f else -1f
-                    if (!a.isHeld && !a.foreverGrip) a.pos[0] -= minOverlap * ratioA * sign
-                    if (!b.isHeld && !b.foreverGrip) b.pos[0] += minOverlap * ratioB * sign
+                    if (!a.isHeld) a.pos[0] -= minOverlap * ratioA * sign
+                    if (!b.isHeld) b.pos[0] += minOverlap * ratioB * sign
                     if (!a.category.isStaticSolid && !b.category.isStaticSolid) {
                         val impulse = 2.4f * maxOf(hammerBoostA, hammerBoostB)
-                        if (!a.isHeld && !a.foreverGrip) a.vel[0] = (a.vel[0] - sign * impulse * ratioA).coerceIn(-maxBodySpeed, maxBodySpeed)
-                        if (!b.isHeld && !b.foreverGrip) b.vel[0] = (b.vel[0] + sign * impulse * ratioB).coerceIn(-maxBodySpeed, maxBodySpeed)
+                        if (!a.isHeld) a.vel[0] = (a.vel[0] - sign * impulse * ratioA).coerceIn(-maxBodySpeed, maxBodySpeed)
+                        if (!b.isHeld) b.vel[0] = (b.vel[0] + sign * impulse * ratioB).coerceIn(-maxBodySpeed, maxBodySpeed)
                     }
                 }
                 oy -> {
                     val sign = if (dy >= 0) 1f else -1f
-                    if (!a.isHeld && !a.foreverGrip) a.pos[1] -= minOverlap * ratioA * sign
-                    if (!b.isHeld && !b.foreverGrip) b.pos[1] += minOverlap * ratioB * sign
-                    if (!a.category.isStaticSolid && !a.isHeld && !a.foreverGrip) a.vel[1] = 0f
-                    if (!b.category.isStaticSolid && !b.isHeld && !b.foreverGrip) b.vel[1] = 0f
+                    if (!a.isHeld) a.pos[1] -= minOverlap * ratioA * sign
+                    if (!b.isHeld) b.pos[1] += minOverlap * ratioB * sign
+                    if (!a.category.isStaticSolid && !a.isHeld) a.vel[1] = 0f
+                    if (!b.category.isStaticSolid && !b.isHeld) b.vel[1] = 0f
                 }
                 oz -> {
                     val sign = if (dz >= 0) 1f else -1f
-                    if (!a.isHeld && !a.foreverGrip) a.pos[2] -= minOverlap * ratioA * sign
-                    if (!b.isHeld && !b.foreverGrip) b.pos[2] += minOverlap * ratioB * sign
+                    if (!a.isHeld) a.pos[2] -= minOverlap * ratioA * sign
+                    if (!b.isHeld) b.pos[2] += minOverlap * ratioB * sign
                     if (!a.category.isStaticSolid && !b.category.isStaticSolid) {
                         val impulse = 2.4f * maxOf(hammerBoostA, hammerBoostB)
-                        if (!a.isHeld && !a.foreverGrip) a.vel[2] = (a.vel[2] - sign * impulse * ratioA).coerceIn(-maxBodySpeed, maxBodySpeed)
-                        if (!b.isHeld && !b.foreverGrip) b.vel[2] = (b.vel[2] + sign * impulse * ratioB).coerceIn(-maxBodySpeed, maxBodySpeed)
+                        if (!a.isHeld) a.vel[2] = (a.vel[2] - sign * impulse * ratioA).coerceIn(-maxBodySpeed, maxBodySpeed)
+                        if (!b.isHeld) b.vel[2] = (b.vel[2] + sign * impulse * ratioB).coerceIn(-maxBodySpeed, maxBodySpeed)
                     }
                 }
             }
