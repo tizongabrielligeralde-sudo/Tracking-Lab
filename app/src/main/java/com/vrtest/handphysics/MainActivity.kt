@@ -106,8 +106,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun refreshMenuStatus() {
         val held = renderer.physicsWorld.heldItemLabel
         val targets = renderer.physicsWorld.knockdownCount
+        val dummies = renderer.physicsWorld.dummiesDefeated
         val speed = String.format("%.1f", renderer.physicsWorld.walkSpeed)
-        statusText.text = "Held: $held | Targets: $targets | Speed: ${speed}m/s"
+        statusText.text = "Held: $held | Dummies: $dummies | Targets: $targets | ${speed}m/s"
     }
 
     private fun buildMenuUi(): LinearLayout {
@@ -132,7 +133,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         panel.addView(title)
 
         statusText = TextView(this).apply {
-            text = "Held: None | Targets: 0 | Speed: 2.6m/s"
+            text = "Held: None | Dummies: 0 | Targets: 0 | 2.6m/s"
             setTextColor(Color.parseColor("#80F5FF"))
             textSize = 13f
             setPadding(0, 6, 0, 10)
