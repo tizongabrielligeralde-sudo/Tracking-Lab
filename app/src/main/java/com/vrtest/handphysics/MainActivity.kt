@@ -111,6 +111,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         statusText.text = "Held: $held | Dummies: $dummies | Targets: $targets | ${speed}m/s"
     }
 
+    private fun triggerDisarmToast() {
+        glSurfaceView.queueEvent {
+            val released = renderer.physicsWorld.disarmHeldItem()
+            runOnUiThread {
+                refreshMenuStatus()
+                val msg = if (released != null) "Disarmed: $released" else "Nothing held to disarm"
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun buildMenuUi(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -184,16 +195,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         panel.addView(summonBtn)
 
         val dropBtn = Button(this).apply {
-            text = "Drop Held Item"
-            setOnClickListener {
-                glSurfaceView.queueEvent {
-                    renderer.physicsWorld.releaseHeldItem()
-                    runOnUiThread {
-                        refreshMenuStatus()
-                        Toast.makeText(this@MainActivity, "Released Held Item", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
+            text = "Disarm / Drop Item"
+            setOnClickListener { triggerDisarmToast() }
         }
         panel.addView(dropBtn)
 
@@ -306,10 +309,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             toggleMenu()
             return true
         }
-        if (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
-            glSurfaceView.queueEvent { renderer.physicsWorld.setControllerGrab(true) }
-            return true
-        }
         if (keyCode == KeyEvent.KEYCODE_BUTTON_SELECT || keyCode == KeyEvent.KEYCODE_BUTTON_START) {
             glSurfaceView.queueEvent {
                 val pw = renderer.physicsWorld
@@ -321,29 +320,17 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             return true
         }
         when (keyCode) {
+            KeyEvent.KEYCODE_BUTTON_L1,
+            KeyEvent.KEYCODE_BUTTON_R1,
             KeyEvent.KEYCODE_BUTTON_A,
             KeyEvent.KEYCODE_BUTTON_B,
             KeyEvent.KEYCODE_BUTTON_X,
             KeyEvent.KEYCODE_BUTTON_Y -> {
-                glSurfaceView.queueEvent {
-                    val locked = renderer.triggerInstantSwordGrip()
-                    runOnUiThread {
-                        val msg = if (locked) "Sword Forever Grip: ON" else "Sword Forever Grip: OFF"
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    }
-                }
+                triggerDisarmToast()
                 return true
             }
         }
         return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
-            glSurfaceView.queueEvent { renderer.physicsWorld.setControllerGrab(false) }
-            return true
-        }
-        return super.onKeyUp(keyCode, event)
     }
 
     private fun toggleCameraQuality() {
@@ -398,7 +385,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onPause() {
         super.onPause()
-        glSurfaceView.queueEvent { renderer.physicsWorld.releaseHeldItem() }
+        glSurfaceView.queueEvent { renderer.physicsWorld.disarmHeldItem() }
         glSurfaceView.onPause()
         sensorManager.unregisterListener(this)
     }
