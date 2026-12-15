@@ -11,21 +11,25 @@ enum class ObjectCategory(
     val size: FloatArray,
     val color: FloatArray,
     val mass: Float,
-    val isStaticSolid: Boolean = false
+    val isStaticSolid: Boolean = false,
+    val isHoldable: Boolean = false
 ) {
     // Furniture
-    SOFA("Sofa", floatArrayOf(1.6f, 0.7f, 0.8f), floatArrayOf(0.65f, 0.25f, 0.25f), 25f, isStaticSolid = true),
-    TABLE("Table", floatArrayOf(1.2f, 0.65f, 0.7f), floatArrayOf(0.55f, 0.35f, 0.15f), 15f, isStaticSolid = true),
-    SIDE_TABLE("Side Table", floatArrayOf(0.65f, 0.55f, 0.65f), floatArrayOf(0.50f, 0.32f, 0.16f), 10f, isStaticSolid = true),
-    CHAIR("Chair", floatArrayOf(0.5f, 0.8f, 0.5f), floatArrayOf(0.45f, 0.30f, 0.15f), 6f, isStaticSolid = false),
-    BOOKSHELF("Bookshelf", floatArrayOf(0.8f, 1.7f, 0.35f), floatArrayOf(0.40f, 0.25f, 0.12f), 20f, isStaticSolid = true),
+    SOFA("Sofa", floatArrayOf(1.6f, 0.7f, 0.8f), floatArrayOf(0.65f, 0.25f, 0.25f), 25f, isStaticSolid = true, isHoldable = false),
+    TABLE("Table", floatArrayOf(1.2f, 0.65f, 0.7f), floatArrayOf(0.55f, 0.35f, 0.15f), 15f, isStaticSolid = true, isHoldable = false),
+    SIDE_TABLE("Side Table", floatArrayOf(0.65f, 0.55f, 0.65f), floatArrayOf(0.50f, 0.32f, 0.16f), 10f, isStaticSolid = true, isHoldable = false),
+    CHAIR("Chair", floatArrayOf(0.5f, 0.8f, 0.5f), floatArrayOf(0.45f, 0.30f, 0.15f), 6f, isStaticSolid = false, isHoldable = false),
+    BOOKSHELF("Bookshelf", floatArrayOf(0.8f, 1.7f, 0.35f), floatArrayOf(0.40f, 0.25f, 0.12f), 20f, isStaticSolid = true, isHoldable = false),
+
+    // Holdable Weapons & Tools (Swords & Hammer)
+    SWORD("Sword", floatArrayOf(0.08f, 0.08f, 0.95f), floatArrayOf(0.88f, 0.90f, 0.94f), 2.0f, isStaticSolid = false, isHoldable = true),
+    HAMMER("Hammer", floatArrayOf(0.14f, 0.12f, 0.45f), floatArrayOf(0.60f, 0.64f, 0.70f), 2.4f, isStaticSolid = false, isHoldable = true),
 
     // Items & Objects
-    SWORD("Sword", floatArrayOf(0.08f, 0.08f, 0.95f), floatArrayOf(0.88f, 0.90f, 0.94f), 2.0f, isStaticSolid = false),
-    CRATE("Wood Crate", floatArrayOf(0.4f, 0.4f, 0.4f), floatArrayOf(0.75f, 0.55f, 0.25f), 3f, isStaticSolid = false),
-    BARREL("Metal Barrel", floatArrayOf(0.38f, 0.6f, 0.38f), floatArrayOf(0.20f, 0.45f, 0.70f), 5f, isStaticSolid = false),
-    BALL("Physics Sphere", floatArrayOf(0.25f, 0.25f, 0.25f), floatArrayOf(0.90f, 0.30f, 0.10f), 1.2f, isStaticSolid = false),
-    LAMP("Desk Lamp", floatArrayOf(0.22f, 0.45f, 0.22f), floatArrayOf(0.95f, 0.85f, 0.30f), 1.5f, isStaticSolid = false)
+    CRATE("Wood Crate", floatArrayOf(0.4f, 0.4f, 0.4f), floatArrayOf(0.75f, 0.55f, 0.25f), 3f, isStaticSolid = false, isHoldable = true),
+    BARREL("Metal Barrel", floatArrayOf(0.38f, 0.6f, 0.38f), floatArrayOf(0.20f, 0.45f, 0.70f), 5f, isStaticSolid = false, isHoldable = false),
+    BALL("Physics Sphere", floatArrayOf(0.25f, 0.25f, 0.25f), floatArrayOf(0.90f, 0.30f, 0.10f), 1.2f, isStaticSolid = false, isHoldable = true),
+    LAMP("Desk Lamp", floatArrayOf(0.22f, 0.45f, 0.22f), floatArrayOf(0.95f, 0.85f, 0.30f), 1.5f, isStaticSolid = false, isHoldable = true)
 }
 
 class PhysicsBody(
@@ -36,6 +40,8 @@ class PhysicsBody(
     var foreverGrip: Boolean = false
 ) {
     val halfExtents = floatArrayOf(category.size[0] / 2f, category.size[1] / 2f, category.size[2] / 2f)
+    val isHoldable: Boolean
+        get() = category.isHoldable
 }
 
 class PhysicsWorld {
@@ -50,6 +56,7 @@ class PhysicsWorld {
     var isSwordForeverGripped: Boolean = false
         private set
 
+    private var controllerGrabActive: Boolean = false
     private var prevHandWorldPos = floatArrayOf(0f, 0f, 0f)
     private var handVelocity = floatArrayOf(0f, 0f, 0f)
     private var grabbedBody: PhysicsBody? = null
@@ -58,14 +65,19 @@ class PhysicsWorld {
         spawnInitialRoom()
     }
 
+    fun setControllerGrab(active: Boolean) {
+        controllerGrabActive = active
+    }
+
     fun spawnInitialRoom() {
         bodies.clear()
         walkX = 0f
         walkZ = 0f
         isSwordForeverGripped = false
+        controllerGrabActive = false
         grabbedBody = null
 
-        // Side table on your right with a sword resting on top
+        // Side table on your right with a sword and hammer resting on top
         val sideTableTopY = floorY + ObjectCategory.SIDE_TABLE.size[1]
         bodies.add(
             PhysicsBody(
@@ -76,11 +88,18 @@ class PhysicsWorld {
         bodies.add(
             PhysicsBody(
                 category = ObjectCategory.SWORD,
-                pos = floatArrayOf(0.85f, sideTableTopY + ObjectCategory.SWORD.size[1] / 2f, -0.95f)
+                pos = floatArrayOf(0.72f, sideTableTopY + ObjectCategory.SWORD.size[1] / 2f, -0.95f)
+            )
+        )
+        bodies.add(
+            PhysicsBody(
+                category = ObjectCategory.HAMMER,
+                pos = floatArrayOf(1.02f, sideTableTopY + ObjectCategory.HAMMER.size[1] / 2f, -0.95f)
             )
         )
 
-        // Main room props
+        // Main room props + an extra sword on the table
+        val tableTopY = floorY + ObjectCategory.TABLE.size[1]
         bodies.add(PhysicsBody(ObjectCategory.SOFA, floatArrayOf(0f, floorY + ObjectCategory.SOFA.size[1] / 2f, -2.5f)))
         bodies.add(PhysicsBody(ObjectCategory.TABLE, floatArrayOf(0f, floorY + ObjectCategory.TABLE.size[1] / 2f, -1.5f)))
         bodies.add(PhysicsBody(ObjectCategory.CHAIR, floatArrayOf(-1.1f, floorY + ObjectCategory.CHAIR.size[1] / 2f, -1.6f)))
@@ -88,10 +107,16 @@ class PhysicsWorld {
         bodies.add(PhysicsBody(ObjectCategory.CRATE, floatArrayOf(-0.25f, floorY + ObjectCategory.CRATE.size[1] / 2f, -1.5f)))
         bodies.add(PhysicsBody(ObjectCategory.BALL, floatArrayOf(0.25f, floorY + ObjectCategory.BALL.size[1] / 2f, -1.5f)))
         bodies.add(PhysicsBody(ObjectCategory.LAMP, floatArrayOf(0.0f, floorY + ObjectCategory.LAMP.size[1] / 2f, -1.5f)))
+        bodies.add(
+            PhysicsBody(
+                category = ObjectCategory.SWORD,
+                pos = floatArrayOf(0.0f, tableTopY + ObjectCategory.SWORD.size[1] / 2f, -1.35f)
+            )
+        )
     }
 
     fun toggleInstantSwordGrip(fallbackGripPos: FloatArray): Boolean {
-        val sword = bodies.firstOrNull { it.category == ObjectCategory.SWORD }
+        val sword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.isHoldable }
             ?: PhysicsBody(ObjectCategory.SWORD, fallbackGripPos.copyOf()).also { bodies.add(it) }
 
         isSwordForeverGripped = !isSwordForeverGripped
@@ -162,8 +187,8 @@ class PhysicsWorld {
             prevHandWorldPos = palmWorldPos.copyOf()
         }
 
-        // 2. Forever-Grip vs Normal Gesture Grab/Throw
-        val lockedSword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.foreverGrip }
+        // 2. Forever-Grip vs Gesture / Controller Grab & Throw (holdable items only)
+        val lockedSword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.foreverGrip && it.isHoldable }
         if (lockedSword != null) {
             lockedSword.isHeld = true
             lockedSword.pos[0] = activeGripPos[0]
@@ -174,12 +199,15 @@ class PhysicsWorld {
             lockedSword.vel[2] = 0f
         }
 
-        if (handDetected && isGrabbing) {
+        val wantsGrab = (handDetected && isGrabbing) || controllerGrabActive
+
+        if (wantsGrab) {
             if (grabbedBody == null) {
                 var closest: PhysicsBody? = null
-                var minDist = 0.65f
+                var minDist = 0.75f
                 for (b in bodies) {
-                    val d = distance(palmWorldPos, b.pos)
+                    if (!b.isHoldable) continue
+                    val d = distance(activeGripPos, b.pos)
                     if (d < minDist) {
                         minDist = d
                         closest = b
@@ -191,10 +219,10 @@ class PhysicsWorld {
                 }
             }
             grabbedBody?.let { held ->
-                if (!held.foreverGrip) {
-                    held.pos[0] = palmWorldPos[0]
-                    held.pos[1] = palmWorldPos[1]
-                    held.pos[2] = palmWorldPos[2]
+                if (held.isHoldable && !held.foreverGrip) {
+                    held.pos[0] = activeGripPos[0]
+                    held.pos[1] = activeGripPos[1]
+                    held.pos[2] = activeGripPos[2]
                     held.vel[0] = 0f
                     held.vel[1] = 0f
                     held.vel[2] = 0f
