@@ -32,12 +32,14 @@ jobs:
           ls -lh app/src/main/assets/hand_landmarker.task
 
       - name: Build Debug APK
+        env:
+          GRADLE_OPTS: "-Xmx3072m -Dorg.gradle.daemon=false"
         run: |
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT=$ANDROID_HOME
           gradle wrapper --gradle-version 8.9
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
