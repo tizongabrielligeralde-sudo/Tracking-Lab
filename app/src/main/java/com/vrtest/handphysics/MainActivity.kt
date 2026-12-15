@@ -179,6 +179,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         panel.addView(camQualityBtn)
 
+        val playBtn = Button(this).apply {
+            text = "Play"
+            setOnClickListener {
+                menuPanel.visibility = View.GONE
+                glSurfaceView.queueEvent { renderer.recenterCamera() }
+            }
+        }
+        panel.addView(playBtn)
+
         val closeBtn = Button(this).apply {
             text = "Close Menu"
             setOnClickListener { menuPanel.visibility = View.GONE }
@@ -221,12 +230,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             toggleMenu()
             return true
         }
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
+            glSurfaceView.queueEvent { renderer.physicsWorld.setControllerGrab(true) }
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_A,
             KeyEvent.KEYCODE_BUTTON_B,
             KeyEvent.KEYCODE_BUTTON_X,
             KeyEvent.KEYCODE_BUTTON_Y,
-            KeyEvent.KEYCODE_BUTTON_R1,
             KeyEvent.KEYCODE_BUTTON_SELECT,
             KeyEvent.KEYCODE_BUTTON_START -> {
                 glSurfaceView.queueEvent {
@@ -240,6 +252,14 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1) {
+            glSurfaceView.queueEvent { renderer.physicsWorld.setControllerGrab(false) }
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     private fun toggleCameraQuality() {
