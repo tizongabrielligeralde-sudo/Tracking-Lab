@@ -1,418 +1,482 @@
 package com.vrtest.handphysics
 
-import kotlin.math.abs
+import android.content.Context
+import android.opengl.GLES30
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-enum class ObjectCategory(
-    val label: String,
-    val size: FloatArray,
-    val color: FloatArray,
-    val mass: Float,
-    val isStaticSolid: Boolean = false
-) {
-    // Furniture
-    SOFA("Sofa", floatArrayOf(1.6f, 0.7f, 0.8f), floatArrayOf(0.65f, 0.25f, 0.25f), 25f, isStaticSolid = true),
-    TABLE("Table", floatArrayOf(1.2f, 0.65f, 0.7f), floatArrayOf(0.55f, 0.35f, 0.15f), 15f, isStaticSolid = true),
-    SIDE_TABLE("Side Table", floatArrayOf(0.65f, 0.55f, 0.65f), floatArrayOf(0.50f, 0.32f, 0.16f), 10f, isStaticSolid = true),
-    CHAIR("Chair", floatArrayOf(0.5f, 0.8f, 0.5f), floatArrayOf(0.45f, 0.30f, 0.15f), 6f, isStaticSolid = false),
-    BOOKSHELF("Bookshelf", floatArrayOf(0.8f, 1.7f, 0.35f), floatArrayOf(0.40f, 0.25f, 0.12f), 20f, isStaticSolid = true),
+class VRRenderer(
+    private val context: Context,
+    private val onToggleCamQuality: () -> Unit
+) : GLSurfaceView.Renderer {
 
-    // Items & Objects
-    SWORD("Sword", floatArrayOf(0.08f, 0.08f, 0.95f), floatArrayOf(0.88f, 0.90f, 0.94f), 2.0f, isStaticSolid = false),
-    CRATE("Wood Crate", floatArrayOf(0.4f, 0.4f, 0.4f), floatArrayOf(0.75f, 0.55f, 0.25f), 3f, isStaticSolid = false),
-    BARREL("Metal Barrel", floatArrayOf(0.38f, 0.6f, 0.38f), floatArrayOf(0.20f, 0.45f, 0.70f), 5f, isStaticSolid = false),
-    BALL("Physics Sphere", floatArrayOf(0.25f, 0.25f, 0.25f), floatArrayOf(0.90f, 0.30f, 0.10f), 1.2f, isStaticSolid = false),
-    LAMP("Desk Lamp", floatArrayOf(0.22f, 0.45f, 0.22f), floatArrayOf(0.95f, 0.85f, 0.30f), 1.5f, isStaticSolid = false)
-}
+    val physicsWorld = PhysicsWorld()
 
-class PhysicsBody(
-    val category: ObjectCategory,
-    val pos: FloatArray,
-    val vel: FloatArray = floatArrayOf(0f, 0f, 0f),
-    var isHeld: Boolean = false,
-    var foreverGrip: Boolean = false
-) {
-    val halfExtents = floatArrayOf(category.size[0] / 2f, category.size[1] / 2f, category.size[2] / 2f)
-}
+    var useGyro: Boolean = true
+    var useAccelerometer: Boolean = true
+    var lensMode: Int = 0 // 0 = Normal (75°), 1 = Wide (95°), 2 = Zoom (55°)
 
-class PhysicsWorld {
-    val bodies = mutableListOf<PhysicsBody>()
+    @Volatile
+    private var stickX: Float = 0f
 
-    val floorY: Float = -1.0f
-    var walkX: Float = 0f
-    var walkZ: Float = 0f
-    var walkSpeed: Float = 2.6f
-    val playerRadius: Float = 0.32f
+    @Volatile
+    private var stickY: Float = 0f
 
-    var isSwordForeverGripped: Boolean = false
-        private set
+    private var shaderProgram = 0
+    private lateinit var cubeBuffer: FloatBuffer
+    private lateinit var cylinderBuffer: FloatBuffer
+    private var cylinderVertexCount: Int = 0
 
-    private var prevHandWorldPos = floatArrayOf(0f, 0f, 0f)
-    private var handVelocity = floatArrayOf(0f, 0f, 0f)
-    private var grabbedBody: PhysicsBody? = null
+    // Head pose & recenter state
+    private val headRotationMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val recenterInverseMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private var hasInitialRecenter = false
 
-    init {
-        spawnInitialRoom()
-    }
+    private val headOffset = floatArrayOf(0f, 0.25f, 0f)
+    private val headVelocity = floatArrayOf(0f, 0f, 0f)
 
-    fun spawnInitialRoom() {
-        bodies.clear()
-        walkX = 0f
-        walkZ = 0f
-        isSwordForeverGripped = false
-        grabbedBody = null
+    @Volatile
+    private var currentHand = HandTrackingState()
 
-        // Side table on your right with a sword resting on top
-        val sideTableTopY = floorY + ObjectCategory.SIDE_TABLE.size[1]
-        bodies.add(
-            PhysicsBody(
-                ObjectCategory.SIDE_TABLE,
-                floatArrayOf(0.85f, floorY + ObjectCategory.SIDE_TABLE.size[1] / 2f, -0.95f)
-            )
-        )
-        bodies.add(
-            PhysicsBody(
-                category = ObjectCategory.SWORD,
-                pos = floatArrayOf(0.85f, sideTableTopY + ObjectCategory.SWORD.size[1] / 2f, -0.95f)
-            )
-        )
+    private var screenWidth = 1920
+    private var screenHeight = 1080
+    private var lastFrameTime = System.nanoTime()
 
-        // Main room props
-        bodies.add(PhysicsBody(ObjectCategory.SOFA, floatArrayOf(0f, floorY + ObjectCategory.SOFA.size[1] / 2f, -2.5f)))
-        bodies.add(PhysicsBody(ObjectCategory.TABLE, floatArrayOf(0f, floorY + ObjectCategory.TABLE.size[1] / 2f, -1.5f)))
-        bodies.add(PhysicsBody(ObjectCategory.CHAIR, floatArrayOf(-1.1f, floorY + ObjectCategory.CHAIR.size[1] / 2f, -1.6f)))
-        bodies.add(PhysicsBody(ObjectCategory.BOOKSHELF, floatArrayOf(1.8f, floorY + ObjectCategory.BOOKSHELF.size[1] / 2f, -2.2f)))
-        bodies.add(PhysicsBody(ObjectCategory.CRATE, floatArrayOf(-0.25f, floorY + ObjectCategory.CRATE.size[1] / 2f, -1.5f)))
-        bodies.add(PhysicsBody(ObjectCategory.BALL, floatArrayOf(0.25f, floorY + ObjectCategory.BALL.size[1] / 2f, -1.5f)))
-        bodies.add(PhysicsBody(ObjectCategory.LAMP, floatArrayOf(0.0f, floorY + ObjectCategory.LAMP.size[1] / 2f, -1.5f)))
-    }
+    private data class BoneSpec(val startIdx: Int, val endIdx: Int, val rStart: Float, val rEnd: Float)
 
-    fun toggleInstantSwordGrip(fallbackGripPos: FloatArray): Boolean {
-        val sword = bodies.firstOrNull { it.category == ObjectCategory.SWORD }
-            ?: PhysicsBody(ObjectCategory.SWORD, fallbackGripPos.copyOf()).also { bodies.add(it) }
+    // Meta Quest-style articulated hand bones (tapered segments + joint spheres + palm/knuckle bridge)
+    private val questBones = listOf(
+        // Thumb
+        BoneSpec(0, 1, 0.015f, 0.013f),
+        BoneSpec(1, 2, 0.013f, 0.011f),
+        BoneSpec(2, 3, 0.011f, 0.0095f),
+        BoneSpec(3, 4, 0.0095f, 0.008f),
+        // Index
+        BoneSpec(0, 5, 0.014f, 0.0115f),
+        BoneSpec(5, 6, 0.0115f, 0.010f),
+        BoneSpec(6, 7, 0.010f, 0.0085f),
+        BoneSpec(7, 8, 0.0085f, 0.007f),
+        // Middle
+        BoneSpec(0, 9, 0.0145f, 0.012f),
+        BoneSpec(9, 10, 0.012f, 0.0105f),
+        BoneSpec(10, 11, 0.0105f, 0.009f),
+        BoneSpec(11, 12, 0.009f, 0.0074f),
+        // Ring
+        BoneSpec(0, 13, 0.0135f, 0.011f),
+        BoneSpec(13, 14, 0.011f, 0.0095f),
+        BoneSpec(14, 15, 0.0095f, 0.008f),
+        BoneSpec(15, 16, 0.008f, 0.0068f),
+        // Pinky
+        BoneSpec(0, 17, 0.0125f, 0.010f),
+        BoneSpec(17, 18, 0.010f, 0.0085f),
+        BoneSpec(18, 19, 0.0085f, 0.007f),
+        BoneSpec(19, 20, 0.007f, 0.006f),
+        // Palm & Knuckle bridge
+        BoneSpec(5, 9, 0.0115f, 0.0115f),
+        BoneSpec(9, 13, 0.0115f, 0.0105f),
+        BoneSpec(13, 17, 0.0105f, 0.0095f),
+        BoneSpec(1, 5, 0.0125f, 0.0115f)
+    )
 
-        isSwordForeverGripped = !isSwordForeverGripped
-        if (isSwordForeverGripped) {
-            grabbedBody?.isHeld = false
-            grabbedBody = sword
-            sword.isHeld = true
-            sword.foreverGrip = true
-            sword.vel[0] = 0f
-            sword.vel[1] = 0f
-            sword.vel[2] = 0f
-        } else {
-            sword.foreverGrip = false
-            sword.isHeld = false
-            if (grabbedBody == sword) grabbedBody = null
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        // Simple neutral gray background
+        GLES30.glClearColor(0.42f, 0.42f, 0.44f, 1.0f)
+        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+
+        val vertexShaderCode = """
+            #version 300 es
+            layout(location = 0) in vec3 aPosition;
+            layout(location = 1) in vec3 aNormal;
+            uniform mat4 uMVPMatrix;
+            uniform vec3 uColor;
+            out vec3 vColor;
+            void main() {
+                gl_Position = uMVPMatrix * vec4(aPosition, 1.0);
+                vec3 lightDir = normalize(vec3(0.35, 0.88, 0.32));
+                float diff = max(dot(aNormal, lightDir), 0.48);
+                vColor = uColor * diff;
+            }
+        """.trimIndent()
+
+        val fragmentShaderCode = """
+            #version 300 es
+            precision mediump float;
+            in vec3 vColor;
+            out vec4 fragColor;
+            void main() {
+                fragColor = vec4(vColor, 1.0);
+            }
+        """.trimIndent()
+
+        val vs = compileShader(GLES30.GL_VERTEX_SHADER, vertexShaderCode)
+        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fragmentShaderCode)
+        shaderProgram = GLES30.glCreateProgram().also {
+            GLES30.glAttachShader(it, vs)
+            GLES30.glAttachShader(it, fs)
+            GLES30.glLinkProgram(it)
         }
-        return isSwordForeverGripped
+
+        cubeBuffer = createUnitCubeBuffer()
+        val cyl = createUnitCylinderBuffer(12)
+        cylinderBuffer = cyl.first
+        cylinderVertexCount = cyl.second
     }
 
-    fun step(
-        dt: Float,
-        strafeInput: Float,
-        forwardInput: Float,
-        yawRadians: Float,
-        handDetected: Boolean,
-        handLandmarksWorld: List<FloatArray>,
-        palmWorldPos: FloatArray,
-        fallbackGripPos: FloatArray,
-        isGrabbing: Boolean
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        if (width > 0) screenWidth = width
+        if (height > 0) screenHeight = height
+    }
+
+    fun setStickInput(x: Float, y: Float) {
+        stickX = x
+        stickY = y
+    }
+
+    fun requestToggleCameraQuality() {
+        onToggleCamQuality()
+    }
+
+    fun recenterCamera() {
+        Matrix.invertM(recenterInverseMatrix, 0, headRotationMatrix, 0)
+        headVelocity[0] = 0f
+        headVelocity[1] = 0f
+        headVelocity[2] = 0f
+        headOffset[0] = 0f
+        headOffset[1] = 0.25f
+        headOffset[2] = 0f
+    }
+
+    fun updateHeadRotation(matrix: FloatArray) {
+        if (!useGyro) return
+        System.arraycopy(matrix, 0, headRotationMatrix, 0, 16)
+        if (!hasInitialRecenter) {
+            recenterCamera()
+            hasInitialRecenter = true
+        }
+    }
+
+    fun updateHeadAcceleration(accel: FloatArray, dt: Float) {
+        if (!useAccelerometer) return
+        for (i in 0..2) {
+            headVelocity[i] = (headVelocity[i] + accel[i] * dt * 0.4f) * 0.85f
+            headOffset[i] += headVelocity[i] * dt
+        }
+        headOffset[0] = (headOffset[0] * 0.92f).coerceIn(-0.6f, 0.6f)
+        headOffset[1] = (0.25f + (headOffset[1] - 0.25f) * 0.92f).coerceIn(0.05f, 0.55f)
+        headOffset[2] = (headOffset[2] * 0.92f).coerceIn(-0.6f, 0.6f)
+    }
+
+    fun updateHandTracking(state: HandTrackingState) {
+        currentHand = state
+    }
+
+    fun triggerInstantSwordGrip(): Boolean {
+        val activeHeadRot = getEffectiveHeadRotation()
+        val invHeadRot = FloatArray(16)
+        Matrix.transposeM(invHeadRot, 0, activeHeadRot, 0)
+        val handState = currentHand
+        val fallbackGrip = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
+        val targetPos = if (handState.isDetected) localToWorld(handState.palmPosition, invHeadRot) else fallbackGrip
+        return physicsWorld.toggleInstantSwordGrip(targetPos)
+    }
+
+    private fun getEffectiveHeadRotation(): FloatArray {
+        val out = FloatArray(16)
+        if (!useGyro) {
+            Matrix.setIdentityM(out, 0)
+            return out
+        }
+        Matrix.multiplyMM(out, 0, headRotationMatrix, 0, recenterInverseMatrix, 0)
+        return out
+    }
+
+    private fun getCurrentYawRadians(headRot: FloatArray): Float {
+        val fx = -headRot[2]
+        val fz = -headRot[10]
+        return atan2(-fx.toDouble(), -fz.toDouble()).toFloat()
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        val now = System.nanoTime()
+        val dt = ((now - lastFrameTime) * 1e-9f).coerceIn(0.001f, 0.05f)
+        lastFrameTime = now
+
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+        GLES30.glUseProgram(shaderProgram)
+
+        val effectiveHeadRot = getEffectiveHeadRotation()
+        val invHeadRot = FloatArray(16)
+        Matrix.transposeM(invHeadRot, 0, effectiveHeadRot, 0)
+
+        val handState = currentHand
+        val worldJoints = handState.landmarks3D.map { localToWorld(it, invHeadRot) }
+        val palmWorld = localToWorld(handState.palmPosition, invHeadRot)
+        val fallbackGripPos = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
+
+        physicsWorld.step(
+            dt = dt,
+            strafeInput = stickX,
+            forwardInput = stickY,
+            yawRadians = getCurrentYawRadians(effectiveHeadRot),
+            handDetected = handState.isDetected,
+            handLandmarksWorld = worldJoints,
+            palmWorldPos = palmWorld,
+            fallbackGripPos = fallbackGripPos,
+            isGrabbing = handState.isGrabbing
+        )
+
+        val halfWidth = (screenWidth / 2).coerceAtLeast(1)
+        val aspect = halfWidth.toFloat() / screenHeight.coerceAtLeast(1).toFloat()
+        val ipd = 0.032f
+
+        // Left Eye
+        GLES30.glViewport(0, 0, halfWidth, screenHeight)
+        renderEye(-ipd, aspect, effectiveHeadRot, worldJoints, handState)
+
+        // Right Eye
+        GLES30.glViewport(halfWidth, 0, halfWidth, screenHeight)
+        renderEye(ipd, aspect, effectiveHeadRot, worldJoints, handState)
+    }
+
+    private fun renderEye(
+        eyeOffsetX: Float,
+        aspect: Float,
+        effectiveHeadRot: FloatArray,
+        worldJoints: List<FloatArray>,
+        handState: HandTrackingState
     ) {
-        val safeDt = min(dt, 0.05f)
-
-        // 1. Left-stick analog walking relative to current yaw
-        val moveForward = -forwardInput
-        val moveRight = strafeInput
-        if (moveForward != 0f || moveRight != 0f) {
-            val fwdX = -sin(yawRadians)
-            val fwdZ = -cos(yawRadians)
-            val rightX = cos(yawRadians)
-            val rightZ = -sin(yawRadians)
-
-            walkX += (fwdX * moveForward + rightX * moveRight) * walkSpeed * safeDt
-            walkZ += (fwdZ * moveForward + rightZ * moveRight) * walkSpeed * safeDt
-            walkX = walkX.coerceIn(-3.8f, 3.8f)
-            walkZ = walkZ.coerceIn(-3.8f, 3.8f)
+        val fovDeg = when (lensMode) {
+            1 -> 95f // Wide
+            2 -> 55f // Zoom
+            else -> 75f // Normal
         }
+        val projMatrix = FloatArray(16)
+        Matrix.perspectiveM(projMatrix, 0, fovDeg, aspect, 0.05f, 30f)
 
-        // Resolve player solid collisions against solid objects
-        resolvePlayerSolidCollisions()
+        val eyeX = physicsWorld.walkX + headOffset[0]
+        val eyeY = headOffset[1]
+        val eyeZ = physicsWorld.walkZ + headOffset[2]
 
-        // Collide hand against floor & solid objects
-        resolveHandSolidCollisions(
-            handDetected = handDetected,
-            handLandmarksWorld = handLandmarksWorld,
-            palmWorldPos = palmWorldPos
+        val viewMatrix = FloatArray(16)
+        Matrix.setIdentityM(viewMatrix, 0)
+        Matrix.translateM(viewMatrix, 0, -eyeOffsetX, 0f, 0f)
+        Matrix.multiplyMM(viewMatrix, 0, viewMatrix.copyOf(), 0, effectiveHeadRot, 0)
+        Matrix.translateM(viewMatrix, 0, -eyeX, -eyeY, -eyeZ)
+
+        val vpMatrix = FloatArray(16)
+        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+        // 1. Single Simple Floor Slab
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(0f, physicsWorld.floorY - 0.03f, 0f),
+            size = floatArrayOf(12f, 0.06f, 12f),
+            color = floatArrayOf(0.32f, 0.32f, 0.34f)
         )
 
-        // Active anchor: real tracked hand when visible, fallback in-front grip anchor when camera misses
-        val activeGripPos = if (handDetected) palmWorldPos else fallbackGripPos
-
-        if (handDetected && safeDt > 0.0001f) {
-            val vx = (palmWorldPos[0] - prevHandWorldPos[0]) / safeDt
-            val vy = (palmWorldPos[1] - prevHandWorldPos[1]) / safeDt
-            val vz = (palmWorldPos[2] - prevHandWorldPos[2]) / safeDt
-            handVelocity[0] = handVelocity[0] * 0.4f + vx * 0.6f
-            handVelocity[1] = handVelocity[1] * 0.4f + vy * 0.6f
-            handVelocity[2] = handVelocity[2] * 0.4f + vz * 0.6f
-            prevHandWorldPos = palmWorldPos.copyOf()
+        // 2. Draw Physics Objects & Furniture
+        for (body in physicsWorld.bodies) {
+            drawBox(vpMatrix, body.pos, body.category.size, body.category.color)
         }
 
-        // 2. Forever-Grip vs Normal Gesture Grab/Throw
-        val lockedSword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.foreverGrip }
-        if (lockedSword != null) {
-            lockedSword.isHeld = true
-            lockedSword.pos[0] = activeGripPos[0]
-            lockedSword.pos[1] = activeGripPos[1]
-            lockedSword.pos[2] = activeGripPos[2]
-            lockedSword.vel[0] = 0f
-            lockedSword.vel[1] = 0f
-            lockedSword.vel[2] = 0f
-        }
-
-        if (handDetected && isGrabbing) {
-            if (grabbedBody == null) {
-                var closest: PhysicsBody? = null
-                var minDist = 0.65f
-                for (b in bodies) {
-                    val d = distance(palmWorldPos, b.pos)
-                    if (d < minDist) {
-                        minDist = d
-                        closest = b
-                    }
-                }
-                if (closest != null) {
-                    grabbedBody = closest
-                    closest.isHeld = true
-                }
-            }
-            grabbedBody?.let { held ->
-                if (!held.foreverGrip) {
-                    held.pos[0] = palmWorldPos[0]
-                    held.pos[1] = palmWorldPos[1]
-                    held.pos[2] = palmWorldPos[2]
-                    held.vel[0] = 0f
-                    held.vel[1] = 0f
-                    held.vel[2] = 0f
-                }
-            }
-        } else {
-            grabbedBody?.let { released ->
-                if (!released.foreverGrip) {
-                    released.isHeld = false
-                    val throwBoost = 1.65f
-                    released.vel[0] = handVelocity[0] * throwBoost
-                    released.vel[1] = handVelocity[1] * throwBoost + 1.2f
-                    released.vel[2] = handVelocity[2] * throwBoost
-                    grabbedBody = null
-                }
-            }
-        }
-
-        // 3. Gravity & Floor/Wall Collisions for dynamic bodies
-        for (b in bodies) {
-            if (b.isHeld || b.foreverGrip) continue
-
-            if (!b.category.isStaticSolid) {
-                b.vel[1] -= 9.81f * safeDt
-                b.pos[0] += b.vel[0] * safeDt
-                b.pos[1] += b.vel[1] * safeDt
-                b.pos[2] += b.vel[2] * safeDt
+        // 3. Draw Meta Quest-Style 3D Articulated Hand Model
+        if (handState.isDetected && worldJoints.size == 21) {
+            val questHandColor = if (physicsWorld.isSwordForeverGripped || handState.isGrabbing) {
+                floatArrayOf(0.78f, 0.88f, 1.0f)
+            } else {
+                floatArrayOf(0.95f, 0.96f, 0.98f)
             }
 
-            if (b.pos[1] - b.halfExtents[1] < floorY) {
-                b.pos[1] = floorY + b.halfExtents[1]
-                b.vel[1] = -b.vel[1] * 0.35f
-                b.vel[0] *= 0.82f
-                b.vel[2] *= 0.82f
+            for (i in worldJoints.indices) {
+                val r = if (i == 0) 0.020f else if (i % 4 == 0) 0.0085f else 0.0115f
+                drawJointSphere(vpMatrix, worldJoints[i], r, questHandColor)
             }
 
-            val bound = 4.0f
-            if (abs(b.pos[0]) > bound) {
-                b.pos[0] = bound * if (b.pos[0] > 0) 1f else -1f
-                b.vel[0] *= -0.5f
-            }
-            if (abs(b.pos[2]) > bound) {
-                b.pos[2] = bound * if (b.pos[2] > 0) 1f else -1f
-                b.vel[2] *= -0.5f
-            }
-        }
-
-        // 4. Solid Object-to-Object Collisions
-        for (i in bodies.indices) {
-            for (j in i + 1 until bodies.size) {
-                resolveAABBCollision(bodies[i], bodies[j])
+            for (bone in questBones) {
+                drawTaperedBone(
+                    vpMatrix = vpMatrix,
+                    p0 = worldJoints[bone.startIdx],
+                    p1 = worldJoints[bone.endIdx],
+                    r0 = bone.rStart,
+                    r1 = bone.rEnd,
+                    color = questHandColor
+                )
             }
         }
     }
 
-    fun resolveHandSolidCollisions(
-        handDetected: Boolean,
-        handLandmarksWorld: List<FloatArray>,
-        palmWorldPos: FloatArray,
-        handRadius: Float = 0.045f
+    private fun localToWorld(localPos: FloatArray, invHeadRot: FloatArray): FloatArray {
+        val vec = floatArrayOf(localPos[0], localPos[1], localPos[2], 1f)
+        val out = FloatArray(4)
+        Matrix.multiplyMV(out, 0, invHeadRot, 0, vec, 0)
+        return floatArrayOf(
+            out[0] + physicsWorld.walkX + headOffset[0],
+            out[1] + headOffset[1],
+            out[2] + physicsWorld.walkZ + headOffset[2]
+        )
+    }
+
+    private fun drawJointSphere(vpMatrix: FloatArray, pos: FloatArray, radius: Float, color: FloatArray) {
+        val d = radius * 1.65f
+        drawBox(vpMatrix, pos, floatArrayOf(d, d, d), color)
+    }
+
+    private fun drawTaperedBone(
+        vpMatrix: FloatArray,
+        p0: FloatArray,
+        p1: FloatArray,
+        r0: Float,
+        r1: Float,
+        color: FloatArray
     ) {
-        if (!handDetected) return
+        val dx = p1[0] - p0[0]
+        val dy = p1[1] - p0[1]
+        val dz = p1[2] - p0[2]
+        val len = sqrt(dx * dx + dy * dy + dz * dz)
+        if (len < 0.0001f) return
 
-        // Clamp palm & all 21 joints above the floor slab
-        if (palmWorldPos[1] - handRadius < floorY) {
-            palmWorldPos[1] = floorY + handRadius
-        }
-        for (pt in handLandmarksWorld) {
-            if (pt[1] - (handRadius * 0.5f) < floorY) {
-                pt[1] = floorY + (handRadius * 0.5f)
+        val avgRadius = (r0 + r1) * 0.5f
+        val ux = dx / len
+        val uy = dy / len
+        val uz = dz / len
+
+        val rotMatrix = FloatArray(16)
+        Matrix.setIdentityM(rotMatrix, 0)
+        val dot = uy.coerceIn(-1f, 1f)
+        val angleDeg = Math.toDegrees(acos(dot.toDouble())).toFloat()
+        if (angleDeg > 0.01f) {
+            var ax = uz
+            var ay = 0f
+            var az = -ux
+            val aLen = sqrt(ax * ax + ay * ay + az * az)
+            if (aLen > 0.0001f) {
+                ax /= aLen
+                az /= aLen
+                Matrix.rotateM(rotMatrix, 0, angleDeg, ax, ay, az)
             }
         }
 
-        // Collide hand probes (palm + fingertips) against solid boxes
-        val probes = buildList {
-            add(palmWorldPos)
-            for (idx in listOf(4, 8, 12, 16, 20)) {
-                if (idx < handLandmarksWorld.size) add(handLandmarksWorld[idx])
-            }
-        }
+        val modelMatrix = FloatArray(16)
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, p0[0], p0[1], p0[2])
+        Matrix.multiplyMM(modelMatrix, 0, modelMatrix.copyOf(), 0, rotMatrix, 0)
+        Matrix.scaleM(modelMatrix, 0, avgRadius, len, avgRadius)
 
-        for (probe in probes) {
-            for (b in bodies) {
-                if (b.isHeld || b.foreverGrip) continue
+        val mvpMatrix = FloatArray(16)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
 
-                val minX = b.pos[0] - b.halfExtents[0]
-                val maxX = b.pos[0] + b.halfExtents[0]
-                val minY = b.pos[1] - b.halfExtents[1]
-                val maxY = b.pos[1] + b.halfExtents[1]
-                val minZ = b.pos[2] - b.halfExtents[2]
-                val maxZ = b.pos[2] + b.halfExtents[2]
+        val mvpHandle = GLES30.glGetUniformLocation(shaderProgram, "uMVPMatrix")
+        val colorHandle = GLES30.glGetUniformLocation(shaderProgram, "uColor")
 
-                val closestX = probe[0].coerceIn(minX, maxX)
-                val closestY = probe[1].coerceIn(minY, maxY)
-                val closestZ = probe[2].coerceIn(minZ, maxZ)
+        GLES30.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES30.glUniform3fv(colorHandle, 1, color, 0)
 
-                val dx = probe[0] - closestX
-                val dy = probe[1] - closestY
-                val dz = probe[2] - closestZ
-                val distSq = dx * dx + dy * dy + dz * dz
+        cylinderBuffer.position(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, cylinderBuffer)
+        GLES30.glEnableVertexAttribArray(0)
 
-                if (distSq < handRadius * handRadius) {
-                    val dist = sqrt(distSq).coerceAtLeast(0.0001f)
-                    val overlap = handRadius - dist
-                    val nx = dx / dist
-                    val ny = dy / dist
-                    val nz = dz / dist
+        cylinderBuffer.position(3)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, cylinderBuffer)
+        GLES30.glEnableVertexAttribArray(1)
 
-                    probe[0] += nx * overlap
-                    probe[1] += ny * overlap
-                    probe[2] += nz * overlap
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, cylinderVertexCount)
+    }
 
-                    if (!b.category.isStaticSolid) {
-                        val pushFactor = (6.0f / b.category.mass.coerceAtLeast(1f)).coerceAtMost(4.0f)
-                        b.vel[0] -= nx * overlap * pushFactor * 18f
-                        b.vel[1] -= ny * overlap * pushFactor * 12f
-                        b.vel[2] -= nz * overlap * pushFactor * 18f
-                    }
-                }
-            }
+    private fun drawBox(vpMatrix: FloatArray, pos: FloatArray, size: FloatArray, color: FloatArray) {
+        val modelMatrix = FloatArray(16)
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, pos[0], pos[1], pos[2])
+        Matrix.scaleM(modelMatrix, 0, size[0], size[1], size[2])
+
+        val mvpMatrix = FloatArray(16)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+
+        val mvpHandle = GLES30.glGetUniformLocation(shaderProgram, "uMVPMatrix")
+        val colorHandle = GLES30.glGetUniformLocation(shaderProgram, "uColor")
+
+        GLES30.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES30.glUniform3fv(colorHandle, 1, color, 0)
+
+        cubeBuffer.position(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, cubeBuffer)
+        GLES30.glEnableVertexAttribArray(0)
+
+        cubeBuffer.position(3)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, cubeBuffer)
+        GLES30.glEnableVertexAttribArray(1)
+
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 36)
+    }
+
+    private fun compileShader(type: Int, code: String): Int {
+        return GLES30.glCreateShader(type).also { shader ->
+            GLES30.glShaderSource(shader, code)
+            GLES30.glCompileShader(shader)
         }
     }
 
-    private fun resolvePlayerSolidCollisions() {
-        for (b in bodies) {
-            val minX = b.pos[0] - b.halfExtents[0]
-            val maxX = b.pos[0] + b.halfExtents[0]
-            val minZ = b.pos[2] - b.halfExtents[2]
-            val maxZ = b.pos[2] + b.halfExtents[2]
+    private fun createUnitCylinderBuffer(segments: Int): Pair<FloatBuffer, Int> {
+        val data = mutableListOf<Float>()
+        for (i in 0 until segments) {
+            val a0 = (2.0 * PI * i / segments).toFloat()
+            val a1 = (2.0 * PI * (i + 1) / segments).toFloat()
+            val x0 = cos(a0)
+            val z0 = sin(a0)
+            val x1 = cos(a1)
+            val z1 = sin(a1)
 
-            if (b.pos[1] + b.halfExtents[1] < floorY + 0.35f) continue
-
-            val closestX = walkX.coerceIn(minX, maxX)
-            val closestZ = walkZ.coerceIn(minZ, maxZ)
-
-            val dx = walkX - closestX
-            val dz = walkZ - closestZ
-            val distSq = dx * dx + dz * dz
-
-            if (distSq < playerRadius * playerRadius) {
-                val dist = sqrt(distSq).coerceAtLeast(0.0001f)
-                val overlap = playerRadius - dist
-                val nx = dx / dist
-                val nz = dz / dist
-
-                walkX += nx * overlap
-                walkZ += nz * overlap
-
-                if (!b.category.isStaticSolid && !b.isHeld && !b.foreverGrip) {
-                    b.vel[0] -= nx * overlap * 10f
-                    b.vel[2] -= nz * overlap * 10f
-                }
-            }
+            data.addAll(listOf(x0, 0f, z0, x0, 0f, z0, x1, 0f, z1, x1, 0f, z1, x1, 1f, z1, x1, 0f, z1))
+            data.addAll(listOf(x0, 0f, z0, x0, 0f, z0, x1, 1f, z1, x1, 0f, z1, x0, 1f, z0, x0, 0f, z0))
         }
+        val arr = data.toFloatArray()
+        val buf = ByteBuffer.allocateDirect(arr.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(arr)
+                position(0)
+            }
+        return buf to (arr.size / 6)
     }
 
-    private fun resolveAABBCollision(a: PhysicsBody, b: PhysicsBody) {
-        if (a.isHeld || b.isHeld || a.foreverGrip || b.foreverGrip) return
-        if (a.category.isStaticSolid && b.category.isStaticSolid) return
-
-        val dx = b.pos[0] - a.pos[0]
-        val dy = b.pos[1] - a.pos[1]
-        val dz = b.pos[2] - a.pos[2]
-
-        val ox = (a.halfExtents[0] + b.halfExtents[0]) - abs(dx)
-        val oy = (a.halfExtents[1] + b.halfExtents[1]) - abs(dy)
-        val oz = (a.halfExtents[2] + b.halfExtents[2]) - abs(dz)
-
-        if (ox > 0 && oy > 0 && oz > 0) {
-            val minOverlap = min(ox, min(oy, oz))
-            val ratioA = when {
-                a.category.isStaticSolid -> 0f
-                b.category.isStaticSolid -> 1f
-                else -> b.category.mass / (a.category.mass + b.category.mass)
-            }
-            val ratioB = when {
-                b.category.isStaticSolid -> 0f
-                a.category.isStaticSolid -> 1f
-                else -> a.category.mass / (a.category.mass + b.category.mass)
-            }
-
-            when (minOverlap) {
-                ox -> {
-                    val sign = if (dx >= 0) 1f else -1f
-                    a.pos[0] -= ox * ratioA * sign
-                    b.pos[0] += ox * ratioB * sign
-                    if (!a.category.isStaticSolid && !b.category.isStaticSolid) {
-                        val avgVx = (a.vel[0] + b.vel[0]) * 0.5f
-                        a.vel[0] = avgVx
-                        b.vel[0] = avgVx
-                    }
-                }
-                oy -> {
-                    val sign = if (dy >= 0) 1f else -1f
-                    a.pos[1] -= oy * ratioA * sign
-                    b.pos[1] += oy * ratioB * sign
-                    if (!a.category.isStaticSolid) a.vel[1] = 0f
-                    if (!b.category.isStaticSolid) b.vel[1] = 0f
-                }
-                oz -> {
-                    val sign = if (dz >= 0) 1f else -1f
-                    a.pos[2] -= oz * ratioA * sign
-                    b.pos[2] += oz * ratioB * sign
-                    if (!a.category.isStaticSolid && !b.category.isStaticSolid) {
-                        val avgVz = (a.vel[2] + b.vel[2]) * 0.5f
-                        a.vel[2] = avgVz
-                        b.vel[2] = avgVz
-                    }
-                }
-            }
-        }
-    }
-
-    private fun distance(a: FloatArray, b: FloatArray): Float {
-        return sqrt(
-            (a[0] - b[0]) * (a[0] - b[0]) +
-                (a[1] - b[1]) * (a[1] - b[1]) +
-                (a[2] - b[2]) * (a[2] - b[2])
+    private fun createUnitCubeBuffer(): FloatBuffer {
+        val vertices = floatArrayOf(
+            // Front
+            -0.5f, -0.5f, 0.5f,  0f, 0f, 1f,   0.5f, -0.5f, 0.5f,  0f, 0f, 1f,   0.5f,  0.5f, 0.5f,  0f, 0f, 1f,
+            -0.5f, -0.5f, 0.5f,  0f, 0f, 1f,   0.5f,  0.5f, 0.5f,  0f, 0f, 1f,  -0.5f,  0.5f, 0.5f,  0f, 0f, 1f,
+            // Back
+            -0.5f, -0.5f, -0.5f,  0f, 0f, -1f,  -0.5f,  0.5f, -0.5f,  0f, 0f, -1f,   0.5f,  0.5f, -0.5f,  0f, 0f, -1f,
+            -0.5f, -0.5f, -0.5f,  0f, 0f, -1f,   0.5f,  0.5f, -0.5f,  0f, 0f, -1f,   0.5f, -0.5f, -0.5f,  0f, 0f, -1f,
+            // Left
+            -0.5f, -0.5f, -0.5f, -1f, 0f, 0f,  -0.5f, -0.5f,  0.5f, -1f, 0f, 0f,  -0.5f,  0.5f,  0.5f, -1f, 0f, 0f,
+            -0.5f, -0.5f, -0.5f, -1f, 0f, 0f,  -0.5f,  0.5f,  0.5f, -1f, 0f, 0f,  -0.5f,  0.5f, -0.5f, -1f, 0f, 0f,
+            // Right
+             0.5f, -0.5f, -0.5f,  1f, 0f, 0f,   0.5f,  0.5f, -0.5f,  1f, 0f, 0f,   0.5f,  0.5f,  0.5f,  1f, 0f, 0f,
+             0.5f, -0.5f, -0.5f,  1f, 0f, 0f,   0.5f,  0.5f,  0.5f,  1f, 0f, 0f,   0.5f, -0.5f,  0.5f,  1f, 0f, 0f,
+            // Top
+            -0.5f,  0.5f, -0.5f,  0f, 1f, 0f,  -0.5f,  0.5f,  0.5f,  0f, 1f, 0f,   0.5f,  0.5f,  0.5f,  0f, 1f, 0f,
+            -0.5f,  0.5f, -0.5f,  0f, 1f, 0f,   0.5f,  0.5f,  0.5f,  0f, 1f, 0f,   0.5f,  0.5f, -0.5f,  0f, 1f, 0f,
+            // Bottom
+            -0.5f, -0.5f, -0.5f,  0f, -1f, 0f,   0.5f, -0.5f, -0.5f,  0f, -1f, 0f,   0.5f, -0.5f,  0.5f,  0f, -1f, 0f,
+            -0.5f, -0.5f, -0.5f,  0f, -1f, 0f,   0.5f, -0.5f,  0.5f,  0f, -1f, 0f,  -0.5f, -0.5f,  0.5f,  0f, -1f, 0f
         )
+        return ByteBuffer.allocateDirect(vertices.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(vertices)
+                position(0)
+            }
     }
 }
