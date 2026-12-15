@@ -10,6 +10,7 @@ import android.hardware.SensorManager
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.util.Size
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -72,6 +73,28 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_BUTTON_A,
+            KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y,
+            KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_SELECT,
+            KeyEvent.KEYCODE_BUTTON_START -> {
+                glSurfaceView.queueEvent {
+                    val locked = renderer.triggerInstantSwordGrip()
+                    runOnUiThread {
+                        val msg = if (locked) "Sword Forever Grip: ON" else "Sword Forever Grip: OFF"
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     private fun toggleCameraQuality() {
         isHighQualityCamera = !isHighQualityCamera
         runOnUiThread {
@@ -132,7 +155,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         when (event.sensor.type) {
             Sensor.TYPE_ROTATION_VECTOR -> {
                 SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                // Remap axes for landscape VR headset orientation
                 val remapped = FloatArray(16)
                 SensorManager.remapCoordinateSystem(
                     rotationMatrix,
@@ -146,7 +168,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val now = event.timestamp
                 if (lastTimestamp != 0L) {
                     val dt = (now - lastTimestamp) * 1e-9f
-                    // Apply threshold to filter sensor noise for physical head-bob/dodge
                     val ax = if (kotlin.math.abs(event.values[0]) > 0.35f) event.values[0] else 0f
                     val ay = if (kotlin.math.abs(event.values[1]) > 0.35f) event.values[1] else 0f
                     val az = if (kotlin.math.abs(event.values[2]) > 0.35f) event.values[2] else 0f
