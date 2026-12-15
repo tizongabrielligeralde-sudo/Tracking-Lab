@@ -25,6 +25,9 @@ enum class ObjectCategory(
     SWORD("Sword", floatArrayOf(0.08f, 0.08f, 0.95f), floatArrayOf(0.88f, 0.90f, 0.94f), 2.0f, isStaticSolid = false, isHoldable = true),
     HAMMER("Hammer", floatArrayOf(0.14f, 0.12f, 0.45f), floatArrayOf(0.60f, 0.64f, 0.70f), 2.4f, isStaticSolid = false, isHoldable = true),
 
+    // Training Dummy
+    DUMMY("Training Dummy", floatArrayOf(0.42f, 1.15f, 0.34f), floatArrayOf(0.85f, 0.52f, 0.22f), 2.8f, isStaticSolid = false, isHoldable = false),
+
     // Items & Objects
     CRATE("Wood Crate", floatArrayOf(0.4f, 0.4f, 0.4f), floatArrayOf(0.75f, 0.55f, 0.25f), 3f, isStaticSolid = false, isHoldable = true),
     BARREL("Metal Barrel", floatArrayOf(0.38f, 0.6f, 0.38f), floatArrayOf(0.20f, 0.45f, 0.70f), 5f, isStaticSolid = false, isHoldable = false),
@@ -39,7 +42,11 @@ class PhysicsBody(
     var isHeld: Boolean = false,
     var foreverGrip: Boolean = false,
     val isTarget: Boolean = false,
-    var knockedDown: Boolean = false
+    var knockedDown: Boolean = false,
+    val isDummy: Boolean = false,
+    var isDefeated: Boolean = false,
+    var respawnTimer: Float = 0f,
+    val spawnPos: FloatArray = pos.copyOf()
 ) {
     val halfExtents = floatArrayOf(category.size[0] / 2f, category.size[1] / 2f, category.size[2] / 2f)
     val isHoldable: Boolean
@@ -55,11 +62,15 @@ class PhysicsWorld {
     var walkSpeed: Float = 2.6f
     val playerRadius: Float = 0.32f
     val maxBodySpeed: Float = 18f
+    val dummyRespawnDelay: Float = 10.0f
 
     var isSwordForeverGripped: Boolean = false
         private set
 
     var knockdownCount: Int = 0
+        private set
+
+    var dummiesDefeated: Int = 0
         private set
 
     val heldItemLabel: String
@@ -68,6 +79,7 @@ class PhysicsWorld {
     private var controllerGrabActive: Boolean = false
     private var summonToggleIndex: Int = 0
     private var prevHandWorldPos = floatArrayOf(0f, 0f, 0f)
+    private var hasPrevHandPos: Boolean = false
     private var handVelocity = floatArrayOf(0f, 0f, 0f)
     private var grabbedBody: PhysicsBody? = null
 
@@ -108,7 +120,7 @@ class PhysicsWorld {
         val existing = bodies.firstOrNull { it.category == category && !it.isHeld && !it.foreverGrip }
         if (existing != null) {
             existing.pos[0] = spawnPos[0]
-            existing.pos[1] = (spawnPos[1]).coerceAtLeast(floorY + existing.halfExtents[1] + 0.1f)
+            existing.pos[1] = spawnPos[1].coerceAtLeast(floorY + existing.halfExtents[1] + 0.1f)
             existing.pos[2] = spawnPos[2]
             existing.vel[0] = 0f
             existing.vel[1] = 0f
@@ -128,6 +140,19 @@ class PhysicsWorld {
         return category.label
     }
 
+    private fun addDummy(x: Float, z: Float) {
+        val dCat = ObjectCategory.DUMMY
+        val spawn = floatArrayOf(x, floorY + dCat.size[1] / 2f, z)
+        bodies.add(
+            PhysicsBody(
+                category = dCat,
+                pos = spawn.copyOf(),
+                isDummy = true,
+                spawnPos = spawn
+            )
+        )
+    }
+
     fun spawnInitialRoom() {
         bodies.clear()
         walkX = 0f
@@ -135,6 +160,8 @@ class PhysicsWorld {
         isSwordForeverGripped = false
         controllerGrabActive = false
         knockdownCount = 0
+        dummiesDefeated = 0
+        hasPrevHandPos = false
         grabbedBody = null
 
         // Side table on your right with a sword and hammer resting on top
@@ -174,6 +201,12 @@ class PhysicsWorld {
             )
         )
 
+        // Scattered training dummies around the arena (auto-respawn after 10 seconds when defeated)
+        addDummy(-1.65f, -0.85f)
+        addDummy(1.55f, -0.65f)
+        addDummy(-0.75f, -2.85f)
+        addDummy(0.85f, -2.85f)
+
         // Target / Knockdown range at the back of the room
         val targetXPositions = floatArrayOf(-0.9f, -0.3f, 0.3f, 0.9f)
         for ((idx, tx) in targetXPositions.withIndex()) {
@@ -189,7 +222,7 @@ class PhysicsWorld {
     }
 
     fun toggleInstantSwordGrip(fallbackGripPos: FloatArray): Boolean {
-        val sword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.isHoldable }
+        val sword = bodies.firstOrNull { it.category == ObjectCategory.SWORD && it.isHoldable && !it.isDefeated }
             ?: PhysicsBody(ObjectCategory.SWORD, fallbackGripPos.copyOf()).also { bodies.add(it) }
 
         isSwordForeverGripped = !isSwordForeverGripped
@@ -222,6 +255,23 @@ class PhysicsWorld {
     ) {
         val safeDt = min(dt, 0.05f)
 
+        // 0. Update 10-second respawn timers for defeated training dummies
+        for (b in bodies) {
+            if (b.isDummy && b.isDefeated) {
+                b.respawnTimer -= safeDt
+                if (b.respawnTimer <= 0f) {
+                    b.isDefeated = false
+                    b.respawnTimer = 0f
+                    b.pos[0] = b.spawnPos[0]
+                    b.pos[1] = b.spawnPos[1]
+                    b.pos[2] = b.spawnPos[2]
+                    b.vel[0] = 0f
+                    b.vel[1] = 0f
+                    b.vel[2] = 0f
+                }
+            }
+        }
+
         // 1. Left-stick analog walking relative to current yaw
         val moveForward = -forwardInput
         val moveRight = strafeInput
@@ -251,13 +301,21 @@ class PhysicsWorld {
         val activeGripPos = if (handDetected) palmWorldPos else fallbackGripPos
 
         if (handDetected && safeDt > 0.0001f) {
-            val vx = (palmWorldPos[0] - prevHandWorldPos[0]) / safeDt
-            val vy = (palmWorldPos[1] - prevHandWorldPos[1]) / safeDt
-            val vz = (palmWorldPos[2] - prevHandWorldPos[2]) / safeDt
-            handVelocity[0] = handVelocity[0] * 0.4f + vx * 0.6f
-            handVelocity[1] = handVelocity[1] * 0.4f + vy * 0.6f
-            handVelocity[2] = handVelocity[2] * 0.4f + vz * 0.6f
+            if (hasPrevHandPos) {
+                val vx = (palmWorldPos[0] - prevHandWorldPos[0]) / safeDt
+                val vy = (palmWorldPos[1] - prevHandWorldPos[1]) / safeDt
+                val vz = (palmWorldPos[2] - prevHandWorldPos[2]) / safeDt
+                handVelocity[0] = handVelocity[0] * 0.4f + vx * 0.6f
+                handVelocity[1] = handVelocity[1] * 0.4f + vy * 0.6f
+                handVelocity[2] = handVelocity[2] * 0.4f + vz * 0.6f
+            }
             prevHandWorldPos = palmWorldPos.copyOf()
+            hasPrevHandPos = true
+        } else if (!handDetected) {
+            hasPrevHandPos = false
+            handVelocity[0] *= 0.8f
+            handVelocity[1] *= 0.8f
+            handVelocity[2] *= 0.8f
         }
 
         // 2. Forever-Grip vs Gesture / Controller Grab & Throw (holdable items only)
@@ -279,7 +337,7 @@ class PhysicsWorld {
                 var closest: PhysicsBody? = null
                 var minDist = 0.75f
                 for (b in bodies) {
-                    if (!b.isHoldable) continue
+                    if (!b.isHoldable || b.isDefeated) continue
                     val d = distance(activeGripPos, b.pos)
                     if (d < minDist) {
                         minDist = d
@@ -314,8 +372,54 @@ class PhysicsWorld {
             }
         }
 
-        // 3. Gravity & Floor/Wall Collisions for dynamic bodies
+        // 2b. Hand-tracked Swing & Stab against Training Dummies
+        if (handDetected) {
+            val handSpeed = sqrt(
+                handVelocity[0] * handVelocity[0] +
+                    handVelocity[1] * handVelocity[1] +
+                    handVelocity[2] * handVelocity[2]
+            )
+            val activeWeapon = grabbedBody ?: lockedSword
+            val holdingWeapon = activeWeapon != null &&
+                (activeWeapon.category == ObjectCategory.SWORD || activeWeapon.category == ObjectCategory.HAMMER)
+
+            // Forward reach tip for stabbing when holding a sword/hammer
+            val strikeProbe = if (holdingWeapon) {
+                floatArrayOf(
+                    activeGripPos[0] - sin(yawRadians) * 0.35f,
+                    activeGripPos[1],
+                    activeGripPos[2] - cos(yawRadians) * 0.35f
+                )
+            } else {
+                palmWorldPos
+            }
+
+            val minStrikeSpeed = if (holdingWeapon) 1.25f else 2.2f
+            if (handSpeed > minStrikeSpeed) {
+                val invSpeed = 1f / handSpeed.coerceAtLeast(0.0001f)
+                val dirX = handVelocity[0] * invSpeed
+                val dirY = handVelocity[1] * invSpeed
+                val dirZ = handVelocity[2] * invSpeed
+                val strikePower = (if (activeWeapon?.category == ObjectCategory.HAMMER) 6.2f else if (holdingWeapon) 5.4f else 3.8f)
+                    .coerceAtMost(maxBodySpeed)
+
+                for (b in bodies) {
+                    if (!b.isDummy || b.isDefeated) continue
+                    val dPalm = distance(palmWorldPos, b.pos)
+                    val dTip = distance(strikeProbe, b.pos)
+                    val hitRadius = if (holdingWeapon) 0.78f else 0.56f
+                    if (dPalm < hitRadius || dTip < hitRadius) {
+                        b.vel[0] = (b.vel[0] + dirX * strikePower).coerceIn(-maxBodySpeed, maxBodySpeed)
+                        b.vel[1] = (b.vel[1] + dirY * strikePower * 0.45f + 1.4f).coerceIn(-maxBodySpeed, maxBodySpeed)
+                        b.vel[2] = (b.vel[2] + dirZ * strikePower).coerceIn(-maxBodySpeed, maxBodySpeed)
+                    }
+                }
+            }
+        }
+
+        // 3. Gravity, Dummy Defeat Check, & Floor/Wall Collisions for dynamic bodies
         for (b in bodies) {
+            if (b.isDefeated) continue
             if (b.isHeld || b.foreverGrip) continue
 
             if (!b.category.isStaticSolid) {
@@ -345,6 +449,22 @@ class PhysicsWorld {
                 b.vel[2] *= -0.5f
             }
 
+            // Defeat dummy when knocked hard or moved far from spawn; respawns in 10s
+            if (b.isDummy && !b.isDefeated) {
+                val speedSq = b.vel[0] * b.vel[0] + b.vel[1] * b.vel[1] + b.vel[2] * b.vel[2]
+                val dxSpawn = b.pos[0] - b.spawnPos[0]
+                val dzSpawn = b.pos[2] - b.spawnPos[2]
+                val movedDistSq = dxSpawn * dxSpawn + dzSpawn * dzSpawn
+                if (speedSq > 2.4f || movedDistSq > 0.30f) {
+                    b.isDefeated = true
+                    b.respawnTimer = dummyRespawnDelay
+                    b.vel[0] = 0f
+                    b.vel[1] = 0f
+                    b.vel[2] = 0f
+                    dummiesDefeated++
+                }
+            }
+
             // Track target knockdowns when pushed or moved fast
             if (b.isTarget && !b.knockedDown) {
                 val speedSq = b.vel[0] * b.vel[0] + b.vel[1] * b.vel[1] + b.vel[2] * b.vel[2]
@@ -358,7 +478,9 @@ class PhysicsWorld {
 
         // 4. Solid Object-to-Object Collisions (with Hammer impulse boost)
         for (i in bodies.indices) {
+            if (bodies[i].isDefeated) continue
             for (j in i + 1 until bodies.size) {
+                if (bodies[j].isDefeated) continue
                 resolveAABBCollision(bodies[i], bodies[j])
             }
         }
@@ -392,7 +514,7 @@ class PhysicsWorld {
 
         for (probe in probes) {
             for (b in bodies) {
-                if (b.isHeld || b.foreverGrip) continue
+                if (b.isDefeated || b.isHeld || b.foreverGrip) continue
 
                 val minX = b.pos[0] - b.halfExtents[0]
                 val maxX = b.pos[0] + b.halfExtents[0]
@@ -434,6 +556,8 @@ class PhysicsWorld {
 
     private fun resolvePlayerSolidCollisions() {
         for (b in bodies) {
+            if (b.isDefeated) continue
+
             val minX = b.pos[0] - b.halfExtents[0]
             val maxX = b.pos[0] + b.halfExtents[0]
             val minZ = b.pos[2] - b.halfExtents[2]
@@ -466,6 +590,7 @@ class PhysicsWorld {
     }
 
     private fun resolveAABBCollision(a: PhysicsBody, b: PhysicsBody) {
+        if (a.isDefeated || b.isDefeated) return
         if (a.category.isStaticSolid && b.category.isStaticSolid) return
 
         val dx = b.pos[0] - a.pos[0]
