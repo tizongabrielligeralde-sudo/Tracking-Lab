@@ -4,13 +4,13 @@ plugins {
 }
 
 android {
-    namespace = "com.trackinglab.vr"
-    compileSdk = 34
+    namespace = "com.vrtest.handphysics"
+    compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.trackinglab.vr"
+        applicationId = "com.vrtest.handphysics"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
     }
@@ -42,10 +42,12 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("com.google.mediapipe:tasks-vision:1.2.3")
 
-    val cameraxVersion = "1.5.3"
-    implementation("androidx.camera:camera-core:$cameraxVersion")
-    implementation("androidx.camera:camera-camera2:$cameraxVersion")
-    implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
+    // CameraX
+    implementation("androidx.camera:camera-core:1.5.3")
+    implementation("androidx.camera:camera-camera2:1.5.3")
+    implementation("androidx.camera:camera-lifecycle:1.5.3")
+
+    // MediaPipe Tasks Vision (Hand Landmarker)
+    implementation("com.google.mediapipe:tasks-vision:1.2.3")
 }
