@@ -285,9 +285,9 @@ class VRRenderer(
             color = floatArrayOf(0.32f, 0.32f, 0.34f)
         )
 
-        // 2. Draw Physics Objects & Furniture
+        // 2. Draw Physics Objects & Furniture (with multi-part shapes for Sword, Hammer, and Table)
         for (body in physicsWorld.bodies) {
-            drawBox(vpMatrix, body.pos, body.category.size, body.category.color)
+            drawPhysicsBodyShape(vpMatrix, body)
         }
 
         // 3. Draw Meta Quest-Style 3D Articulated Hand Model
@@ -313,6 +313,115 @@ class VRRenderer(
                     color = questHandColor
                 )
             }
+        }
+    }
+
+    private fun drawPhysicsBodyShape(vpMatrix: FloatArray, body: PhysicsBody) {
+        val baseColor = if (body.isHeld || body.foreverGrip) {
+            floatArrayOf(
+                (body.category.color[0] + 0.14f).coerceAtMost(1f),
+                (body.category.color[1] + 0.14f).coerceAtMost(1f),
+                (body.category.color[2] + 0.14f).coerceAtMost(1f)
+            )
+        } else {
+            body.category.color
+        }
+
+        when (body.category) {
+            ObjectCategory.SWORD -> drawSwordShape(vpMatrix, body.pos, baseColor)
+            ObjectCategory.HAMMER -> drawHammerShape(vpMatrix, body.pos, baseColor)
+            ObjectCategory.TABLE, ObjectCategory.SIDE_TABLE -> drawTableShape(vpMatrix, body, baseColor)
+            else -> drawBox(vpMatrix, body.pos, body.category.size, baseColor)
+        }
+    }
+
+    private fun drawSwordShape(vpMatrix: FloatArray, center: FloatArray, bladeColor: FloatArray) {
+        val hiltColor = floatArrayOf(0.32f, 0.20f, 0.10f)
+        val guardColor = floatArrayOf(0.76f, 0.62f, 0.24f)
+
+        // Blade extending forward along -Z and grip/pommel extending back along +Z
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(center[0], center[1], center[2] - 0.14f),
+            size = floatArrayOf(0.055f, 0.022f, 0.66f),
+            color = bladeColor
+        )
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(center[0], center[1], center[2] + 0.20f),
+            size = floatArrayOf(0.22f, 0.045f, 0.045f),
+            color = guardColor
+        )
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(center[0], center[1], center[2] + 0.34f),
+            size = floatArrayOf(0.042f, 0.042f, 0.22f),
+            color = hiltColor
+        )
+    }
+
+    private fun drawHammerShape(vpMatrix: FloatArray, center: FloatArray, headColor: FloatArray) {
+        val handleColor = floatArrayOf(0.45f, 0.28f, 0.14f)
+
+        // Shaft/handle along Z + heavy hammer head near the front (-Z)
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(center[0], center[1] - 0.01f, center[2] + 0.04f),
+            size = floatArrayOf(0.045f, 0.045f, 0.36f),
+            color = handleColor
+        )
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(center[0], center[1] + 0.015f, center[2] - 0.14f),
+            size = floatArrayOf(0.11f, 0.11f, 0.22f),
+            color = headColor
+        )
+    }
+
+    private fun drawTableShape(vpMatrix: FloatArray, body: PhysicsBody, color: FloatArray) {
+        val width = body.category.size[0]
+        val height = body.category.size[1]
+        val depth = body.category.size[2]
+
+        val bottomY = body.pos[1] - body.halfExtents[1]
+        val topY = body.pos[1] + body.halfExtents[1]
+        val slabThickness = (height * 0.16f).coerceIn(0.05f, 0.11f)
+        val slabCenterY = topY - slabThickness * 0.5f
+
+        // Tabletop slab
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(body.pos[0], slabCenterY, body.pos[2]),
+            size = floatArrayOf(width, slabThickness, depth),
+            color = color
+        )
+
+        // Four corner legs
+        val legHeight = (slabCenterY - slabThickness * 0.5f - bottomY).coerceAtLeast(0.05f)
+        val legCenterY = bottomY + legHeight * 0.5f
+        val legThickness = (minOf(width, depth) * 0.11f).coerceIn(0.05f, 0.10f)
+        val offsetX = (width * 0.5f - legThickness * 0.6f).coerceAtLeast(0.04f)
+        val offsetZ = (depth * 0.5f - legThickness * 0.6f).coerceAtLeast(0.04f)
+
+        val legColor = floatArrayOf(
+            (color[0] * 0.82f).coerceIn(0f, 1f),
+            (color[1] * 0.82f).coerceIn(0f, 1f),
+            (color[2] * 0.82f).coerceIn(0f, 1f)
+        )
+
+        val corners = arrayOf(
+            floatArrayOf(body.pos[0] - offsetX, legCenterY, body.pos[2] - offsetZ),
+            floatArrayOf(body.pos[0] + offsetX, legCenterY, body.pos[2] - offsetZ),
+            floatArrayOf(body.pos[0] - offsetX, legCenterY, body.pos[2] + offsetZ),
+            floatArrayOf(body.pos[0] + offsetX, legCenterY, body.pos[2] + offsetZ)
+        )
+        for (cPos in corners) {
+            drawBox(
+                vpMatrix = vpMatrix,
+                pos = cPos,
+                size = floatArrayOf(legThickness, legHeight, legThickness),
+                color = legColor
+            )
         }
     }
 
