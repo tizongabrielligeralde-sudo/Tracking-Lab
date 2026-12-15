@@ -181,16 +181,6 @@ class VRRenderer(
         currentHand = state
     }
 
-    fun triggerInstantSwordGrip(): Boolean {
-        val activeHeadRot = getEffectiveHeadRotation()
-        val invHeadRot = FloatArray(16)
-        Matrix.transposeM(invHeadRot, 0, activeHeadRot, 0)
-        val handState = currentHand
-        val fallbackGrip = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
-        val targetPos = if (handState.isDetected) localToWorld(handState.palmPosition, invHeadRot) else fallbackGrip
-        return physicsWorld.toggleInstantSwordGrip(targetPos)
-    }
-
     private fun getEffectiveHeadRotation(): FloatArray {
         val out = FloatArray(16)
         if (!useGyro) {
@@ -232,8 +222,7 @@ class VRRenderer(
             handDetected = handState.isDetected,
             handLandmarksWorld = worldJoints,
             palmWorldPos = palmWorld,
-            fallbackGripPos = fallbackGripPos,
-            isGrabbing = handState.isGrabbing
+            fallbackGripPos = fallbackGripPos
         )
 
         val halfWidth = (screenWidth / 2).coerceAtLeast(1)
@@ -293,7 +282,7 @@ class VRRenderer(
 
         // 3. Draw Meta Quest-Style 3D Articulated Hand Model
         if (handState.isDetected && worldJoints.size == 21) {
-            val questHandColor = if (physicsWorld.isSwordForeverGripped || handState.isGrabbing) {
+            val questHandColor = if (physicsWorld.heldItemLabel != "None") {
                 floatArrayOf(0.78f, 0.88f, 1.0f)
             } else {
                 floatArrayOf(0.95f, 0.96f, 0.98f)
@@ -318,7 +307,7 @@ class VRRenderer(
     }
 
     private fun drawPhysicsBodyShape(vpMatrix: FloatArray, body: PhysicsBody) {
-        val baseColor = if (body.isHeld || body.foreverGrip) {
+        val baseColor = if (body.isHeld) {
             floatArrayOf(
                 (body.category.color[0] + 0.14f).coerceAtMost(1f),
                 (body.category.color[1] + 0.14f).coerceAtMost(1f),
@@ -343,7 +332,6 @@ class VRRenderer(
         val headHeight = totalHeight * 0.24f
         val torsoHeight = totalHeight - headHeight - 0.04f
 
-        // Torso
         drawBox(
             vpMatrix = vpMatrix,
             pos = floatArrayOf(body.pos[0], bottomY + torsoHeight * 0.5f, body.pos[2]),
@@ -351,7 +339,6 @@ class VRRenderer(
             color = bodyColor
         )
 
-        // Head above torso
         val headColor = floatArrayOf(0.92f, 0.78f, 0.62f)
         drawBox(
             vpMatrix = vpMatrix,
