@@ -55,7 +55,7 @@ class VRRenderer(
 
     private data class BoneSpec(val startIdx: Int, val endIdx: Int, val rStart: Float, val rEnd: Float)
 
-    // Meta Quest-style articulated hand bones (tapered segments + palm/knuckle bridge)
+    // Meta Quest-style articulated hand bones (tapered segments + joint spheres + palm/knuckle bridge)
     private val questBones = listOf(
         // Thumb
         BoneSpec(0, 1, 0.015f, 0.013f),
