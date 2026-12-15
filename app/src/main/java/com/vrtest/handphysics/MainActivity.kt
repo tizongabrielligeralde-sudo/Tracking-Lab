@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         root.addView(menuPanel)
 
         val menuToggleBtn = Button(this).apply {
-            text = "Menu"
+            text = "2D Menu"
             setOnClickListener { toggleMenu() }
         }
         val toggleParams = FrameLayout.LayoutParams(
@@ -105,8 +105,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun buildMenuUi(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#D9181B20"))
-            setPadding(32, 32, 32, 32)
+            setBackgroundColor(Color.parseColor("#E6181B20"))
+            setPadding(32, 28, 32, 28)
             visibility = View.VISIBLE
         }
         panel.layoutParams = FrameLayout.LayoutParams(
@@ -117,7 +117,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         val title = TextView(this).apply {
-            text = "VR Settings"
+            text = "2D VR Menu"
             setTextColor(Color.WHITE)
             textSize = 18f
         }
@@ -131,6 +131,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
         panel.addView(recenterBtn)
+
+        val resetRoomBtn = Button(this).apply {
+            text = "Reset Room"
+            setOnClickListener {
+                glSurfaceView.queueEvent { renderer.physicsWorld.spawnInitialRoom() }
+                Toast.makeText(this@MainActivity, "Room Reset", Toast.LENGTH_SHORT).show()
+            }
+        }
+        panel.addView(resetRoomBtn)
 
         val gyroSwitch = Switch(this).apply {
             text = "Gyroscope"
