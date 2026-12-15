@@ -38,6 +38,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var glSurfaceView: GLSurfaceView
     private lateinit var menuPanel: LinearLayout
+    private lateinit var statusText: TextView
     private lateinit var renderer: VRRenderer
     private lateinit var sensorManager: SensorManager
     private lateinit var handTracker: HandTrackerHelper
@@ -102,6 +103,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun refreshMenuStatus() {
+        val held = renderer.physicsWorld.heldItemLabel
+        val targets = renderer.physicsWorld.knockdownCount
+        val speed = String.format("%.1f", renderer.physicsWorld.walkSpeed)
+        statusText.text = "Held: $held | Targets: $targets | Speed: ${speed}m/s"
+    }
+
     private fun buildMenuUi(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -123,11 +131,24 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         panel.addView(title)
 
+        statusText = TextView(this).apply {
+            text = "Held: None | Targets: 0 | Speed: 2.6m/s"
+            setTextColor(Color.parseColor("#80F5FF"))
+            textSize = 13f
+            setPadding(0, 6, 0, 10)
+        }
+        panel.addView(statusText)
+
         val recenterBtn = Button(this).apply {
             text = "Recenter Camera"
             setOnClickListener {
-                glSurfaceView.queueEvent { renderer.recenterCamera() }
-                Toast.makeText(this@MainActivity, "Camera Recentered", Toast.LENGTH_SHORT).show()
+                glSurfaceView.queueEvent {
+                    renderer.recenterCamera()
+                    runOnUiThread {
+                        refreshMenuStatus()
+                        Toast.makeText(this@MainActivity, "Camera Recentered", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         panel.addView(recenterBtn)
@@ -135,11 +156,59 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val resetRoomBtn = Button(this).apply {
             text = "Reset Room"
             setOnClickListener {
-                glSurfaceView.queueEvent { renderer.physicsWorld.spawnInitialRoom() }
-                Toast.makeText(this@MainActivity, "Room Reset", Toast.LENGTH_SHORT).show()
+                glSurfaceView.queueEvent {
+                    renderer.physicsWorld.spawnInitialRoom()
+                    runOnUiThread {
+                        refreshMenuStatus()
+                        Toast.makeText(this@MainActivity, "Room Reset", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
         panel.addView(resetRoomBtn)
+
+        val summonBtn = Button(this).apply {
+            text = "Summon Sword / Hammer"
+            setOnClickListener {
+                glSurfaceView.queueEvent {
+                    val pw = renderer.physicsWorld
+                    val summoned = pw.summonWeaponToFront(floatArrayOf(pw.walkX, pw.floorY + 0.65f, pw.walkZ - 0.9f))
+                    runOnUiThread {
+                        refreshMenuStatus()
+                        Toast.makeText(this@MainActivity, "Summoned: $summoned", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        panel.addView(summonBtn)
+
+        val dropBtn = Button(this).apply {
+            text = "Drop Held Item"
+            setOnClickListener {
+                glSurfaceView.queueEvent {
+                    renderer.physicsWorld.releaseHeldItem()
+                    runOnUiThread {
+                        refreshMenuStatus()
+                        Toast.makeText(this@MainActivity, "Released Held Item", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+        panel.addView(dropBtn)
+
+        val speedBtn = Button(this).apply {
+            text = "Walk Speed: 2.6m/s"
+            setOnClickListener {
+                glSurfaceView.queueEvent {
+                    val newSpeed = renderer.physicsWorld.cycleWalkSpeed()
+                    runOnUiThread {
+                        text = "Walk Speed: ${String.format("%.1f", newSpeed)}m/s"
+                        refreshMenuStatus()
+                    }
+                }
+            }
+        }
+        panel.addView(speedBtn)
 
         val gyroSwitch = Switch(this).apply {
             text = "Gyroscope"
@@ -198,7 +267,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun toggleMenu() {
-        menuPanel.visibility = if (menuPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        val show = menuPanel.visibility != View.VISIBLE
+        menuPanel.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) {
+            glSurfaceView.queueEvent {
+                runOnUiThread { refreshMenuStatus() }
+            }
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -234,13 +309,21 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             glSurfaceView.queueEvent { renderer.physicsWorld.setControllerGrab(true) }
             return true
         }
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_SELECT || keyCode == KeyEvent.KEYCODE_BUTTON_START) {
+            glSurfaceView.queueEvent {
+                val pw = renderer.physicsWorld
+                val summoned = pw.summonWeaponToFront(floatArrayOf(pw.walkX, pw.floorY + 0.65f, pw.walkZ - 0.9f))
+                runOnUiThread {
+                    Toast.makeText(this, "Summoned: $summoned", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_A,
             KeyEvent.KEYCODE_BUTTON_B,
             KeyEvent.KEYCODE_BUTTON_X,
-            KeyEvent.KEYCODE_BUTTON_Y,
-            KeyEvent.KEYCODE_BUTTON_SELECT,
-            KeyEvent.KEYCODE_BUTTON_START -> {
+            KeyEvent.KEYCODE_BUTTON_Y -> {
                 glSurfaceView.queueEvent {
                     val locked = renderer.triggerInstantSwordGrip()
                     runOnUiThread {
@@ -314,6 +397,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onPause() {
         super.onPause()
+        glSurfaceView.queueEvent { renderer.physicsWorld.releaseHeldItem() }
         glSurfaceView.onPause()
         sensorManager.unregisterListener(this)
     }
