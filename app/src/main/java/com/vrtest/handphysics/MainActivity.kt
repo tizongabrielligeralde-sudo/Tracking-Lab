@@ -3,6 +3,7 @@ package com.vrtest.handphysics
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -10,8 +11,17 @@ import android.hardware.SensorManager
 import android.opengl.GLSurfaceView
 import android.os.Bundle
 import android.util.Size
+import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
@@ -22,10 +32,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
+import kotlin.math.abs
 
 class MainActivity : AppCompatActivity(), SensorEventListener {
 
     private lateinit var glSurfaceView: GLSurfaceView
+    private lateinit var menuPanel: LinearLayout
     private lateinit var renderer: VRRenderer
     private lateinit var sensorManager: SensorManager
     private lateinit var handTracker: HandTrackerHelper
@@ -50,7 +62,33 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
-        setContentView(glSurfaceView)
+
+        val root = FrameLayout(this)
+        root.addView(
+            glSurfaceView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        menuPanel = buildMenuUi()
+        root.addView(menuPanel)
+
+        val menuToggleBtn = Button(this).apply {
+            text = "Menu"
+            setOnClickListener { toggleMenu() }
+        }
+        val toggleParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            setMargins(24, 24, 24, 24)
+        }
+        root.addView(menuToggleBtn, toggleParams)
+
+        setContentView(root)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         handTracker = HandTrackerHelper(this) { handData ->
@@ -64,6 +102,87 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun buildMenuUi(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#D9181B20"))
+            setPadding(32, 32, 32, 32)
+            visibility = View.VISIBLE
+        }
+        panel.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            gravity = Gravity.CENTER
+        }
+
+        val title = TextView(this).apply {
+            text = "VR Settings"
+            setTextColor(Color.WHITE)
+            textSize = 18f
+        }
+        panel.addView(title)
+
+        val recenterBtn = Button(this).apply {
+            text = "Recenter Camera"
+            setOnClickListener {
+                glSurfaceView.queueEvent { renderer.recenterCamera() }
+                Toast.makeText(this@MainActivity, "Camera Recentered", Toast.LENGTH_SHORT).show()
+            }
+        }
+        panel.addView(recenterBtn)
+
+        val gyroSwitch = Switch(this).apply {
+            text = "Gyroscope"
+            isChecked = true
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked -> renderer.useGyro = checked }
+        }
+        panel.addView(gyroSwitch)
+
+        val accelSwitch = Switch(this).apply {
+            text = "Accelerometer"
+            isChecked = true
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked -> renderer.useAccelerometer = checked }
+        }
+        panel.addView(accelSwitch)
+
+        val lensBtn = Button(this).apply {
+            text = "Lens: Normal"
+            setOnClickListener {
+                renderer.lensMode = (renderer.lensMode + 1) % 3
+                text = when (renderer.lensMode) {
+                    1 -> "Lens: Wide"
+                    2 -> "Lens: Zoom"
+                    else -> "Lens: Normal"
+                }
+            }
+        }
+        panel.addView(lensBtn)
+
+        val camQualityBtn = Button(this).apply {
+            text = "Camera: Low (Fast)"
+            setOnClickListener {
+                toggleCameraQuality()
+                text = if (isHighQualityCamera) "Camera: High (720p)" else "Camera: Low (Fast)"
+            }
+        }
+        panel.addView(camQualityBtn)
+
+        val closeBtn = Button(this).apply {
+            text = "Close Menu"
+            setOnClickListener { menuPanel.visibility = View.GONE }
+        }
+        panel.addView(closeBtn)
+
+        return panel
+    }
+
+    private fun toggleMenu() {
+        menuPanel.visibility = if (menuPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 101 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
@@ -73,7 +192,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val isStick = event.isFromSource(InputDevice.SOURCE_JOYSTICK) ||
+            event.isFromSource(InputDevice.SOURCE_GAMEPAD)
+        if (isStick && event.action == MotionEvent.ACTION_MOVE) {
+            val deadzone = 0.2f
+            val rawX = event.getAxisValue(MotionEvent.AXIS_X)
+            val rawY = event.getAxisValue(MotionEvent.AXIS_Y)
+            val sx = if (abs(rawX) > deadzone) rawX else 0f
+            val sy = if (abs(rawY) > deadzone) rawY else 0f
+            renderer.setStickInput(sx, sy)
+            return true
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_MENU) {
+            toggleMenu()
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_A,
             KeyEvent.KEYCODE_BUTTON_B,
@@ -168,9 +306,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val now = event.timestamp
                 if (lastTimestamp != 0L) {
                     val dt = (now - lastTimestamp) * 1e-9f
-                    val ax = if (kotlin.math.abs(event.values[0]) > 0.35f) event.values[0] else 0f
-                    val ay = if (kotlin.math.abs(event.values[1]) > 0.35f) event.values[1] else 0f
-                    val az = if (kotlin.math.abs(event.values[2]) > 0.35f) event.values[2] else 0f
+                    val ax = if (abs(event.values[0]) > 0.35f) event.values[0] else 0f
+                    val ay = if (abs(event.values[1]) > 0.35f) event.values[1] else 0f
+                    val az = if (abs(event.values[2]) > 0.35f) event.values[2] else 0f
                     accelValues[0] = ax
                     accelValues[1] = ay
                     accelValues[2] = az
