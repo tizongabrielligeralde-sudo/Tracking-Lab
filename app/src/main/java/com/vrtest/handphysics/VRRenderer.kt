@@ -285,8 +285,9 @@ class VRRenderer(
             color = floatArrayOf(0.32f, 0.32f, 0.34f)
         )
 
-        // 2. Draw Physics Objects & Furniture (with multi-part shapes for Sword, Hammer, and Table)
+        // 2. Draw Physics Objects & Furniture (skip defeated dummies waiting for 10s respawn)
         for (body in physicsWorld.bodies) {
+            if (body.isDefeated) continue
             drawPhysicsBodyShape(vpMatrix, body)
         }
 
@@ -331,15 +332,39 @@ class VRRenderer(
             ObjectCategory.SWORD -> drawSwordShape(vpMatrix, body.pos, baseColor)
             ObjectCategory.HAMMER -> drawHammerShape(vpMatrix, body.pos, baseColor)
             ObjectCategory.TABLE, ObjectCategory.SIDE_TABLE -> drawTableShape(vpMatrix, body, baseColor)
+            ObjectCategory.DUMMY -> drawDummyShape(vpMatrix, body, baseColor)
             else -> drawBox(vpMatrix, body.pos, body.category.size, baseColor)
         }
+    }
+
+    private fun drawDummyShape(vpMatrix: FloatArray, body: PhysicsBody, bodyColor: FloatArray) {
+        val bottomY = body.pos[1] - body.halfExtents[1]
+        val totalHeight = body.category.size[1]
+        val headHeight = totalHeight * 0.24f
+        val torsoHeight = totalHeight - headHeight - 0.04f
+
+        // Torso
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(body.pos[0], bottomY + torsoHeight * 0.5f, body.pos[2]),
+            size = floatArrayOf(body.category.size[0], torsoHeight, body.category.size[2]),
+            color = bodyColor
+        )
+
+        // Head above torso
+        val headColor = floatArrayOf(0.92f, 0.78f, 0.62f)
+        drawBox(
+            vpMatrix = vpMatrix,
+            pos = floatArrayOf(body.pos[0], bottomY + torsoHeight + 0.04f + headHeight * 0.5f, body.pos[2]),
+            size = floatArrayOf(headHeight * 0.85f, headHeight, headHeight * 0.85f),
+            color = headColor
+        )
     }
 
     private fun drawSwordShape(vpMatrix: FloatArray, center: FloatArray, bladeColor: FloatArray) {
         val hiltColor = floatArrayOf(0.32f, 0.20f, 0.10f)
         val guardColor = floatArrayOf(0.76f, 0.62f, 0.24f)
 
-        // Blade extending forward along -Z and grip/pommel extending back along +Z
         drawBox(
             vpMatrix = vpMatrix,
             pos = floatArrayOf(center[0], center[1], center[2] - 0.14f),
@@ -363,7 +388,6 @@ class VRRenderer(
     private fun drawHammerShape(vpMatrix: FloatArray, center: FloatArray, headColor: FloatArray) {
         val handleColor = floatArrayOf(0.45f, 0.28f, 0.14f)
 
-        // Shaft/handle along Z + heavy hammer head near the front (-Z)
         drawBox(
             vpMatrix = vpMatrix,
             pos = floatArrayOf(center[0], center[1] - 0.01f, center[2] + 0.04f),
@@ -388,7 +412,6 @@ class VRRenderer(
         val slabThickness = (height * 0.16f).coerceIn(0.05f, 0.11f)
         val slabCenterY = topY - slabThickness * 0.5f
 
-        // Tabletop slab
         drawBox(
             vpMatrix = vpMatrix,
             pos = floatArrayOf(body.pos[0], slabCenterY, body.pos[2]),
@@ -396,7 +419,6 @@ class VRRenderer(
             color = color
         )
 
-        // Four corner legs
         val legHeight = (slabCenterY - slabThickness * 0.5f - bottomY).coerceAtLeast(0.05f)
         val legCenterY = bottomY + legHeight * 0.5f
         val legThickness = (minOf(width, depth) * 0.11f).coerceIn(0.05f, 0.10f)
