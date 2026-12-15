@@ -9,19 +9,40 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
+import kotlin.math.PI
+import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 class VRRenderer(
     private val context: Context,
-    onToggleCamQuality: () -> Unit
+    private val onToggleCamQuality: () -> Unit
 ) : GLSurfaceView.Renderer {
 
-    private val physicsWorld = PhysicsWorld(onToggleCamQuality)
+    val physicsWorld = PhysicsWorld()
+
+    var useGyro: Boolean = true
+    var useAccelerometer: Boolean = true
+    var lensMode: Int = 0 // 0 = Normal (75°), 1 = Wide (95°), 2 = Zoom (55°)
+
+    @Volatile
+    private var stickX: Float = 0f
+
+    @Volatile
+    private var stickY: Float = 0f
 
     private var shaderProgram = 0
     private lateinit var cubeBuffer: FloatBuffer
+    private lateinit var cylinderBuffer: FloatBuffer
+    private var cylinderVertexCount: Int = 0
 
-    // Head pose from Gyroscope & Accelerometer
+    // Head pose & recenter state
     private val headRotationMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private val recenterInverseMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
+    private var hasInitialRecenter = false
+
     private val headOffset = floatArrayOf(0f, 0.25f, 0f)
     private val headVelocity = floatArrayOf(0f, 0f, 0f)
 
@@ -32,14 +53,40 @@ class VRRenderer(
     private var screenHeight = 1080
     private var lastFrameTime = System.nanoTime()
 
-    // Bone connections for the White 3D Articulated Hand Model
-    private val handBones = listOf(
-        0 to 1, 1 to 2, 2 to 3, 3 to 4,       // Thumb
-        0 to 5, 5 to 6, 6 to 7, 7 to 8,       // Index
-        0 to 9, 9 to 10, 10 to 11, 11 to 12,  // Middle
-        0 to 13, 13 to 14, 14 to 15, 15 to 16,// Ring
-        0 to 17, 17 to 18, 18 to 19, 19 to 20,// Pinky
-        5 to 9, 9 to 13, 13 to 17             // Palm knuckles
+    private data class BoneSpec(val startIdx: Int, val endIdx: Int, val rStart: Float, val rEnd: Float)
+
+    // Meta Quest-style articulated hand bones (tapered segments + palm/knuckle bridge)
+    private val questBones = listOf(
+        // Thumb
+        BoneSpec(0, 1, 0.015f, 0.013f),
+        BoneSpec(1, 2, 0.013f, 0.011f),
+        BoneSpec(2, 3, 0.011f, 0.0095f),
+        BoneSpec(3, 4, 0.0095f, 0.008f),
+        // Index
+        BoneSpec(0, 5, 0.014f, 0.0115f),
+        BoneSpec(5, 6, 0.0115f, 0.010f),
+        BoneSpec(6, 7, 0.010f, 0.0085f),
+        BoneSpec(7, 8, 0.0085f, 0.007f),
+        // Middle
+        BoneSpec(0, 9, 0.0145f, 0.012f),
+        BoneSpec(9, 10, 0.012f, 0.0105f),
+        BoneSpec(10, 11, 0.0105f, 0.009f),
+        BoneSpec(11, 12, 0.009f, 0.0074f),
+        // Ring
+        BoneSpec(0, 13, 0.0135f, 0.011f),
+        BoneSpec(13, 14, 0.011f, 0.0095f),
+        BoneSpec(14, 15, 0.0095f, 0.008f),
+        BoneSpec(15, 16, 0.008f, 0.0068f),
+        // Pinky
+        BoneSpec(0, 17, 0.0125f, 0.010f),
+        BoneSpec(17, 18, 0.010f, 0.0085f),
+        BoneSpec(18, 19, 0.0085f, 0.007f),
+        BoneSpec(19, 20, 0.007f, 0.006f),
+        // Palm & Knuckle bridge
+        BoneSpec(5, 9, 0.0115f, 0.0115f),
+        BoneSpec(9, 13, 0.0115f, 0.0105f),
+        BoneSpec(13, 17, 0.0105f, 0.0095f),
+        BoneSpec(1, 5, 0.0125f, 0.0115f)
     )
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -56,8 +103,8 @@ class VRRenderer(
             out vec3 vColor;
             void main() {
                 gl_Position = uMVPMatrix * vec4(aPosition, 1.0);
-                vec3 lightDir = normalize(vec3(0.4, 0.9, 0.3));
-                float diff = max(dot(aNormal, lightDir), 0.45);
+                vec3 lightDir = normalize(vec3(0.35, 0.88, 0.32));
+                float diff = max(dot(aNormal, lightDir), 0.48);
                 vColor = uColor * diff;
             }
         """.trimIndent()
@@ -81,25 +128,53 @@ class VRRenderer(
         }
 
         cubeBuffer = createUnitCubeBuffer()
+        val cyl = createUnitCylinderBuffer(12)
+        cylinderBuffer = cyl.first
+        cylinderVertexCount = cyl.second
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        screenWidth = width
-        screenHeight = height
+        if (width > 0) screenWidth = width
+        if (height > 0) screenHeight = height
+    }
+
+    fun setStickInput(x: Float, y: Float) {
+        stickX = x
+        stickY = y
+    }
+
+    fun requestToggleCameraQuality() {
+        onToggleCamQuality()
+    }
+
+    fun recenterCamera() {
+        Matrix.invertM(recenterInverseMatrix, 0, headRotationMatrix, 0)
+        headVelocity[0] = 0f
+        headVelocity[1] = 0f
+        headVelocity[2] = 0f
+        headOffset[0] = 0f
+        headOffset[1] = 0.25f
+        headOffset[2] = 0f
     }
 
     fun updateHeadRotation(matrix: FloatArray) {
+        if (!useGyro) return
         System.arraycopy(matrix, 0, headRotationMatrix, 0, 16)
+        if (!hasInitialRecenter) {
+            recenterCamera()
+            hasInitialRecenter = true
+        }
     }
 
     fun updateHeadAcceleration(accel: FloatArray, dt: Float) {
+        if (!useAccelerometer) return
         for (i in 0..2) {
             headVelocity[i] = (headVelocity[i] + accel[i] * dt * 0.4f) * 0.85f
             headOffset[i] += headVelocity[i] * dt
         }
-        headOffset[0] *= 0.92f
-        headOffset[1] = 0.25f + (headOffset[1] - 0.25f) * 0.92f
-        headOffset[2] *= 0.92f
+        headOffset[0] = (headOffset[0] * 0.92f).coerceIn(-0.6f, 0.6f)
+        headOffset[1] = (0.25f + (headOffset[1] - 0.25f) * 0.92f).coerceIn(0.05f, 0.55f)
+        headOffset[2] = (headOffset[2] * 0.92f).coerceIn(-0.6f, 0.6f)
     }
 
     fun updateHandTracking(state: HandTrackingState) {
@@ -107,65 +182,97 @@ class VRRenderer(
     }
 
     fun triggerInstantSwordGrip(): Boolean {
+        val activeHeadRot = getEffectiveHeadRotation()
         val invHeadRot = FloatArray(16)
-        Matrix.transposeM(invHeadRot, 0, headRotationMatrix, 0)
+        Matrix.transposeM(invHeadRot, 0, activeHeadRot, 0)
         val handState = currentHand
         val fallbackGrip = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
         val targetPos = if (handState.isDetected) localToWorld(handState.palmPosition, invHeadRot) else fallbackGrip
         return physicsWorld.toggleInstantSwordGrip(targetPos)
     }
 
+    private fun getEffectiveHeadRotation(): FloatArray {
+        val out = FloatArray(16)
+        if (!useGyro) {
+            Matrix.setIdentityM(out, 0)
+            return out
+        }
+        Matrix.multiplyMM(out, 0, headRotationMatrix, 0, recenterInverseMatrix, 0)
+        return out
+    }
+
+    private fun getCurrentYawRadians(headRot: FloatArray): Float {
+        val fx = -headRot[2]
+        val fz = -headRot[10]
+        return atan2(-fx.toDouble(), -fz.toDouble()).toFloat()
+    }
+
     override fun onDrawFrame(gl: GL10?) {
         val now = System.nanoTime()
-        val dt = (now - lastFrameTime) * 1e-9f
+        val dt = ((now - lastFrameTime) * 1e-9f).coerceIn(0.001f, 0.05f)
         lastFrameTime = now
 
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
         GLES30.glUseProgram(shaderProgram)
 
+        val effectiveHeadRot = getEffectiveHeadRotation()
         val invHeadRot = FloatArray(16)
-        Matrix.transposeM(invHeadRot, 0, headRotationMatrix, 0)
+        Matrix.transposeM(invHeadRot, 0, effectiveHeadRot, 0)
 
         val handState = currentHand
         val worldJoints = handState.landmarks3D.map { localToWorld(it, invHeadRot) }
         val palmWorld = localToWorld(handState.palmPosition, invHeadRot)
         val fallbackGripPos = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
-        val indexTipWorld = localToWorld(handState.indexTipPosition, invHeadRot)
-        val lookDir = floatArrayOf(-invHeadRot[8], -invHeadRot[9], -invHeadRot[10])
 
         physicsWorld.step(
             dt = dt,
+            strafeInput = stickX,
+            forwardInput = stickY,
+            yawRadians = getCurrentYawRadians(effectiveHeadRot),
             handDetected = handState.isDetected,
+            handLandmarksWorld = worldJoints,
             palmWorldPos = palmWorld,
             fallbackGripPos = fallbackGripPos,
-            indexTipWorldPos = indexTipWorld,
-            lookDir = lookDir,
-            isGrabbing = handState.isGrabbing,
-            isPointing = handState.isPointing
+            isGrabbing = handState.isGrabbing
         )
 
-        val halfWidth = screenWidth / 2
-        val aspect = halfWidth.toFloat() / screenHeight.toFloat()
+        val halfWidth = (screenWidth / 2).coerceAtLeast(1)
+        val aspect = halfWidth.toFloat() / screenHeight.coerceAtLeast(1).toFloat()
         val ipd = 0.032f
 
         // Left Eye
         GLES30.glViewport(0, 0, halfWidth, screenHeight)
-        renderEye(-ipd, aspect, worldJoints, handState)
+        renderEye(-ipd, aspect, effectiveHeadRot, worldJoints, handState)
 
         // Right Eye
         GLES30.glViewport(halfWidth, 0, halfWidth, screenHeight)
-        renderEye(ipd, aspect, worldJoints, handState)
+        renderEye(ipd, aspect, effectiveHeadRot, worldJoints, handState)
     }
 
-    private fun renderEye(eyeOffsetX: Float, aspect: Float, worldJoints: List<FloatArray>, handState: HandTrackingState) {
+    private fun renderEye(
+        eyeOffsetX: Float,
+        aspect: Float,
+        effectiveHeadRot: FloatArray,
+        worldJoints: List<FloatArray>,
+        handState: HandTrackingState
+    ) {
+        val fovDeg = when (lensMode) {
+            1 -> 95f // Wide
+            2 -> 55f // Zoom
+            else -> 75f // Normal
+        }
         val projMatrix = FloatArray(16)
-        Matrix.perspectiveM(projMatrix, 0, 75f, aspect, 0.05f, 30f)
+        Matrix.perspectiveM(projMatrix, 0, fovDeg, aspect, 0.05f, 30f)
+
+        val eyeX = physicsWorld.walkX + headOffset[0]
+        val eyeY = headOffset[1]
+        val eyeZ = physicsWorld.walkZ + headOffset[2]
 
         val viewMatrix = FloatArray(16)
         Matrix.setIdentityM(viewMatrix, 0)
         Matrix.translateM(viewMatrix, 0, -eyeOffsetX, 0f, 0f)
-        Matrix.multiplyMM(viewMatrix, 0, viewMatrix.copyOf(), 0, headRotationMatrix, 0)
-        Matrix.translateM(viewMatrix, 0, -headOffset[0], -headOffset[1], -headOffset[2])
+        Matrix.multiplyMM(viewMatrix, 0, viewMatrix.copyOf(), 0, effectiveHeadRot, 0)
+        Matrix.translateM(viewMatrix, 0, -eyeX, -eyeY, -eyeZ)
 
         val vpMatrix = FloatArray(16)
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
@@ -173,7 +280,7 @@ class VRRenderer(
         // 1. Single Simple Floor Slab
         drawBox(
             vpMatrix = vpMatrix,
-            pos = floatArrayOf(0f, -1.03f, 0f),
+            pos = floatArrayOf(0f, physicsWorld.floorY - 0.03f, 0f),
             size = floatArrayOf(12f, 0.06f, 12f),
             color = floatArrayOf(0.32f, 0.32f, 0.34f)
         )
@@ -183,32 +290,28 @@ class VRRenderer(
             drawBox(vpMatrix, body.pos, body.category.size, body.category.color)
         }
 
-        // 3. Draw Scattered 3D Menu Blocks Around User
-        for (block in physicsWorld.menuBlocks) {
-            val scale = if (block.cooldown > 0f) block.size * 0.7f else block.size
-            drawBox(vpMatrix, block.pos, floatArrayOf(scale, scale, scale), block.color)
-        }
-
-        // 4. Draw Pure White 3D Articulated Hand Model
+        // 3. Draw Meta Quest-Style 3D Articulated Hand Model
         if (handState.isDetected && worldJoints.size == 21) {
-            val pureWhite = floatArrayOf(1.0f, 1.0f, 1.0f)
+            val questHandColor = if (physicsWorld.isSwordForeverGripped || handState.isGrabbing) {
+                floatArrayOf(0.78f, 0.88f, 1.0f)
+            } else {
+                floatArrayOf(0.95f, 0.96f, 0.98f)
+            }
 
             for (i in worldJoints.indices) {
-                val jointSize = if (i == 8 && handState.isPointing) 0.032f else 0.022f
-                drawBox(vpMatrix, worldJoints[i], floatArrayOf(jointSize, jointSize, jointSize), pureWhite)
+                val r = if (i == 0) 0.020f else if (i % 4 == 0) 0.0085f else 0.0115f
+                drawJointSphere(vpMatrix, worldJoints[i], r, questHandColor)
             }
 
-            for ((startIdx, endIdx) in handBones) {
-                val p1 = worldJoints[startIdx]
-                val p2 = worldJoints[endIdx]
-                val mid = floatArrayOf((p1[0] + p2[0]) * 0.5f, (p1[1] + p2[1]) * 0.5f, (p1[2] + p2[2]) * 0.5f)
-                drawBox(vpMatrix, mid, floatArrayOf(0.016f, 0.016f, 0.016f), pureWhite)
-            }
-
-            if (handState.isPointing) {
-                val tip = worldJoints[8]
-                val previewPos = floatArrayOf(tip[0], tip[1] + 0.08f, tip[2])
-                drawBox(vpMatrix, previewPos, floatArrayOf(0.04f, 0.04f, 0.04f), pureWhite)
+            for (bone in questBones) {
+                drawTaperedBone(
+                    vpMatrix = vpMatrix,
+                    p0 = worldJoints[bone.startIdx],
+                    p1 = worldJoints[bone.endIdx],
+                    r0 = bone.rStart,
+                    r1 = bone.rEnd,
+                    color = questHandColor
+                )
             }
         }
     }
@@ -217,7 +320,77 @@ class VRRenderer(
         val vec = floatArrayOf(localPos[0], localPos[1], localPos[2], 1f)
         val out = FloatArray(4)
         Matrix.multiplyMV(out, 0, invHeadRot, 0, vec, 0)
-        return floatArrayOf(out[0] + headOffset[0], out[1] + headOffset[1], out[2] + headOffset[2])
+        return floatArrayOf(
+            out[0] + physicsWorld.walkX + headOffset[0],
+            out[1] + headOffset[1],
+            out[2] + physicsWorld.walkZ + headOffset[2]
+        )
+    }
+
+    private fun drawJointSphere(vpMatrix: FloatArray, pos: FloatArray, radius: Float, color: FloatArray) {
+        val d = radius * 1.65f
+        drawBox(vpMatrix, pos, floatArrayOf(d, d, d), color)
+    }
+
+    private fun drawTaperedBone(
+        vpMatrix: FloatArray,
+        p0: FloatArray,
+        p1: FloatArray,
+        r0: Float,
+        r1: Float,
+        color: FloatArray
+    ) {
+        val dx = p1[0] - p0[0]
+        val dy = p1[1] - p0[1]
+        val dz = p1[2] - p0[2]
+        val len = sqrt(dx * dx + dy * dy + dz * dz)
+        if (len < 0.0001f) return
+
+        val avgRadius = (r0 + r1) * 0.5f
+        val ux = dx / len
+        val uy = dy / len
+        val uz = dz / len
+
+        val rotMatrix = FloatArray(16)
+        Matrix.setIdentityM(rotMatrix, 0)
+        val dot = uy.coerceIn(-1f, 1f)
+        val angleDeg = Math.toDegrees(acos(dot.toDouble())).toFloat()
+        if (angleDeg > 0.01f) {
+            var ax = uz
+            var ay = 0f
+            var az = -ux
+            val aLen = sqrt(ax * ax + ay * ay + az * az)
+            if (aLen > 0.0001f) {
+                ax /= aLen
+                az /= aLen
+                Matrix.rotateM(rotMatrix, 0, angleDeg, ax, ay, az)
+            }
+        }
+
+        val modelMatrix = FloatArray(16)
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, p0[0], p0[1], p0[2])
+        Matrix.multiplyMM(modelMatrix, 0, modelMatrix.copyOf(), 0, rotMatrix, 0)
+        Matrix.scaleM(modelMatrix, 0, avgRadius, len, avgRadius)
+
+        val mvpMatrix = FloatArray(16)
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+
+        val mvpHandle = GLES30.glGetUniformLocation(shaderProgram, "uMVPMatrix")
+        val colorHandle = GLES30.glGetUniformLocation(shaderProgram, "uColor")
+
+        GLES30.glUniformMatrix4fv(mvpHandle, 1, false, mvpMatrix, 0)
+        GLES30.glUniform3fv(colorHandle, 1, color, 0)
+
+        cylinderBuffer.position(0)
+        GLES30.glVertexAttribPointer(0, 3, GLES30.GL_FLOAT, false, 24, cylinderBuffer)
+        GLES30.glEnableVertexAttribArray(0)
+
+        cylinderBuffer.position(3)
+        GLES30.glVertexAttribPointer(1, 3, GLES30.GL_FLOAT, false, 24, cylinderBuffer)
+        GLES30.glEnableVertexAttribArray(1)
+
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, cylinderVertexCount)
     }
 
     private fun drawBox(vpMatrix: FloatArray, pos: FloatArray, size: FloatArray, color: FloatArray) {
@@ -253,26 +426,50 @@ class VRRenderer(
         }
     }
 
+    private fun createUnitCylinderBuffer(segments: Int): Pair<FloatBuffer, Int> {
+        val data = mutableListOf<Float>()
+        for (i in 0 until segments) {
+            val a0 = (2.0 * PI * i / segments).toFloat()
+            val a1 = (2.0 * PI * (i + 1) / segments).toFloat()
+            val x0 = cos(a0)
+            val z0 = sin(a0)
+            val x1 = cos(a1)
+            val z1 = sin(a1)
+
+            data.addAll(listOf(x0, 0f, z0, x0, 0f, z0, x1, 0f, z1, x1, 0f, z1, x1, 1f, z1, x1, 0f, z1))
+            data.addAll(listOf(x0, 0f, z0, x0, 0f, z0, x1, 1f, z1, x1, 0f, z1, x0, 1f, z0, x0, 0f, z0))
+        }
+        val arr = data.toFloatArray()
+        val buf = ByteBuffer.allocateDirect(arr.size * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+            .apply {
+                put(arr)
+                position(0)
+            }
+        return buf to (arr.size / 6)
+    }
+
     private fun createUnitCubeBuffer(): FloatBuffer {
         val vertices = floatArrayOf(
             // Front
-            -0.5f,-0.5f, 0.5f,  0f, 0f, 1f,   0.5f,-0.5f, 0.5f,  0f, 0f, 1f,   0.5f, 0.5f, 0.5f,  0f, 0f, 1f,
-            -0.5f,-0.5f, 0.5f,  0f, 0f, 1f,   0.5f, 0.5f, 0.5f,  0f, 0f, 1f,  -0.5f, 0.5f, 0.5f,  0f, 0f, 1f,
+            -0.5f, -0.5f, 0.5f,  0f, 0f, 1f,   0.5f, -0.5f, 0.5f,  0f, 0f, 1f,   0.5f,  0.5f, 0.5f,  0f, 0f, 1f,
+            -0.5f, -0.5f, 0.5f,  0f, 0f, 1f,   0.5f,  0.5f, 0.5f,  0f, 0f, 1f,  -0.5f,  0.5f, 0.5f,  0f, 0f, 1f,
             // Back
-            -0.5f,-0.5f,-0.5f,  0f, 0f,-1f,  -0.5f, 0.5f,-0.5f,  0f, 0f,-1f,   0.5f, 0.5f,-0.5f,  0f, 0f,-1f,
-            -0.5f,-0.5f,-0.5f,  0f, 0f,-1f,   0.5f, 0.5f,-0.5f,  0f, 0f,-1f,   0.5f,-0.5f,-0.5f,  0f, 0f,-1f,
+            -0.5f, -0.5f, -0.5f,  0f, 0f, -1f,  -0.5f,  0.5f, -0.5f,  0f, 0f, -1f,   0.5f,  0.5f, -0.5f,  0f, 0f, -1f,
+            -0.5f, -0.5f, -0.5f,  0f, 0f, -1f,   0.5f,  0.5f, -0.5f,  0f, 0f, -1f,   0.5f, -0.5f, -0.5f,  0f, 0f, -1f,
             // Left
-            -0.5f,-0.5f,-0.5f, -1f, 0f, 0f,  -0.5f,-0.5f, 0.5f, -1f, 0f, 0f,  -0.5f, 0.5f, 0.5f, -1f, 0f, 0f,
-            -0.5f,-0.5f,-0.5f, -1f, 0f, 0f,  -0.5f, 0.5f, 0.5f, -1f, 0f, 0f,  -0.5f, 0.5f,-0.5f, -1f, 0f, 0f,
+            -0.5f, -0.5f, -0.5f, -1f, 0f, 0f,  -0.5f, -0.5f,  0.5f, -1f, 0f, 0f,  -0.5f,  0.5f,  0.5f, -1f, 0f, 0f,
+            -0.5f, -0.5f, -0.5f, -1f, 0f, 0f,  -0.5f,  0.5f,  0.5f, -1f, 0f, 0f,  -0.5f,  0.5f, -0.5f, -1f, 0f, 0f,
             // Right
-             0.5f,-0.5f,-0.5f,  1f, 0f, 0f,   0.5f, 0.5f,-0.5f,  1f, 0f, 0f,   0.5f, 0.5f, 0.5f,  1f, 0f, 0f,
-             0.5f,-0.5f,-0.5f,  1f, 0f, 0f,   0.5f, 0.5f, 0.5f,  1f, 0f, 0f,   0.5f,-0.5f, 0.5f,  1f, 0f, 0f,
+             0.5f, -0.5f, -0.5f,  1f, 0f, 0f,   0.5f,  0.5f, -0.5f,  1f, 0f, 0f,   0.5f,  0.5f,  0.5f,  1f, 0f, 0f,
+             0.5f, -0.5f, -0.5f,  1f, 0f, 0f,   0.5f,  0.5f,  0.5f,  1f, 0f, 0f,   0.5f, -0.5f,  0.5f,  1f, 0f, 0f,
             // Top
-            -0.5f, 0.5f,-0.5f,  0f, 1f, 0f,  -0.5f, 0.5f, 0.5f,  0f, 1f, 0f,   0.5f, 0.5f, 0.5f,  0f, 1f, 0f,
-            -0.5f, 0.5f,-0.5f,  0f, 1f, 0f,   0.5f, 0.5f, 0.5f,  0f, 1f, 0f,   0.5f, 0.5f,-0.5f,  0f, 1f, 0f,
+            -0.5f,  0.5f, -0.5f,  0f, 1f, 0f,  -0.5f,  0.5f,  0.5f,  0f, 1f, 0f,   0.5f,  0.5f,  0.5f,  0f, 1f, 0f,
+            -0.5f,  0.5f, -0.5f,  0f, 1f, 0f,   0.5f,  0.5f,  0.5f,  0f, 1f, 0f,   0.5f,  0.5f, -0.5f,  0f, 1f, 0f,
             // Bottom
-            -0.5f,-0.5f,-0.5f,  0f,-1f, 0f,   0.5f,-0.5f,-0.5f,  0f,-1f, 0f,   0.5f,-0.5f, 0.5f,  0f,-1f, 0f,
-            -0.5f,-0.5f,-0.5f,  0f,-1f, 0f,   0.5f,-0.5f, 0.5f,  0f,-1f, 0f,  -0.5f,-0.5f, 0.5f,  0f,-1f, 0f
+            -0.5f, -0.5f, -0.5f,  0f, -1f, 0f,   0.5f, -0.5f, -0.5f,  0f, -1f, 0f,   0.5f, -0.5f,  0.5f,  0f, -1f, 0f,
+            -0.5f, -0.5f, -0.5f,  0f, -1f, 0f,   0.5f, -0.5f,  0.5f,  0f, -1f, 0f,  -0.5f, -0.5f,  0.5f,  0f, -1f, 0f
         )
         return ByteBuffer.allocateDirect(vertices.size * 4)
             .order(ByteOrder.nativeOrder())
