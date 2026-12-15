@@ -106,6 +106,15 @@ class VRRenderer(
         currentHand = state
     }
 
+    fun triggerInstantSwordGrip(): Boolean {
+        val invHeadRot = FloatArray(16)
+        Matrix.transposeM(invHeadRot, 0, headRotationMatrix, 0)
+        val handState = currentHand
+        val fallbackGrip = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
+        val targetPos = if (handState.isDetected) localToWorld(handState.palmPosition, invHeadRot) else fallbackGrip
+        return physicsWorld.toggleInstantSwordGrip(targetPos)
+    }
+
     override fun onDrawFrame(gl: GL10?) {
         val now = System.nanoTime()
         val dt = (now - lastFrameTime) * 1e-9f
@@ -120,6 +129,7 @@ class VRRenderer(
         val handState = currentHand
         val worldJoints = handState.landmarks3D.map { localToWorld(it, invHeadRot) }
         val palmWorld = localToWorld(handState.palmPosition, invHeadRot)
+        val fallbackGripPos = localToWorld(floatArrayOf(0.22f, -0.15f, -0.55f), invHeadRot)
         val indexTipWorld = localToWorld(handState.indexTipPosition, invHeadRot)
         val lookDir = floatArrayOf(-invHeadRot[8], -invHeadRot[9], -invHeadRot[10])
 
@@ -127,6 +137,7 @@ class VRRenderer(
             dt = dt,
             handDetected = handState.isDetected,
             palmWorldPos = palmWorld,
+            fallbackGripPos = fallbackGripPos,
             indexTipWorldPos = indexTipWorld,
             lookDir = lookDir,
             isGrabbing = handState.isGrabbing,
